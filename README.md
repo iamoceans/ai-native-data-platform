@@ -288,6 +288,27 @@ and its observed output**, recorded in [docs/acceptance.md](docs/acceptance.md);
 items that were not executed are marked `not executed` and never counted as
 passing.
 
+## Programmatic client (Python)
+
+`client/` is a dependency-free Python client and CLI (Python 3.9+) that calls the
+public HTTP API instead of the database: query data, inspect the task queue and
+scheduling state, rerun or cancel tasks, list tables, read table lineage, and
+mutate every task created inside a time window.
+
+```bash
+export PYTHONPATH=client            # PowerShell: $env:PYTHONPATH="client"
+python -m oceanus_client login --url http://127.0.0.1:8000 --username admin
+python -m oceanus_client tables --q revenue
+python -m oceanus_client sql "select count(*) from ads_revenue_daily" --datasource pg_demo
+python -m oceanus_client jobs scheduling
+python -m oceanus_client jobs rerun <task-id>
+python -m oceanus_client jobs modify --since -24h --until now --action rerun --dry-run
+```
+
+Full command and Python API reference, semantics and limits (client-side time
+windows, rerun of query jobs is a resubmission, result TTL, per-user grants):
+[client/README.md](client/README.md). Tests: `make client-test`.
+
 ## Ports and resources
 
 5432 / 3306 / 8080 / 9200 / 9092 are taken on the development host, so the ports
@@ -304,6 +325,7 @@ images and 4-6 GiB of runtime memory; on a 16 GiB host start the stacks in layer
 ```
 backend/      FastAPI API + query/agent workers (one image), Alembic, tests
 frontend/     React SPA, generated OpenAPI types, Playwright journeys
+client/       dependency-free Python client + CLI over the public API, tests
 demo/         deterministic generator, scenarios, loaders
 metadata/     versioned contracts: recipes/, semantic/, metrics/, relations/
 ingestion/    DataHub ingestion runner and declared-lineage publisher
@@ -329,6 +351,10 @@ Validation and remaining service boundaries are recorded in
 
 ## Known limitations
 
+- The Python client (`client/`) is verified against a socket-level stub of the
+  API, not against a live stack; the first live run is the remaining acceptance
+  step (see `client/README.md` and the 2026-11-14 record in
+  [docs/acceptance.md](docs/acceptance.md)).
 - Spark/Hive requires an existing shared Hive Metastore and Spark Thrift Server.
   The adapter supports verified TLS, NOSASL and PLAIN-over-TLS configuration,
   and finite JSON scalar parameters bound as AST literals with an exact parse

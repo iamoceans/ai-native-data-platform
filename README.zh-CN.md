@@ -106,6 +106,23 @@ cd frontend && E2E_BASE_URL=http://127.0.0.1:3000 E2E_ADMIN_PASSWORD=<管理员�
 
 本仓库遵循的规矩：**每条"支持"的声明都要有命令与执行输出**，记录在 [docs/acceptance.md](docs/acceptance.md)；未执行的项标注 `not executed`，从不计入通过。
 
+## 编程客户端（Python）
+
+`client/` 是不依赖第三方运行时库的 Python 客户端与 CLI（Python 3.9+），全部走公共 API：
+查数、查看任务队列与调度状态、重跑/取消任务、列出表、查看表血缘、按时间范围批量修改任务。
+
+```powershell
+$env:PYTHONPATH="client"
+python -m oceanus_client login --url http://127.0.0.1:8000 --username admin
+python -m oceanus_client tables --q revenue
+python -m oceanus_client sql "select count(*) from ads_revenue_daily" --datasource pg_demo
+python -m oceanus_client jobs scheduling
+python -m oceanus_client jobs rerun <task-id>
+python -m oceanus_client jobs modify --since -24h --until now --action rerun --dry-run
+```
+
+命令与 Python API 全量说明、语义与限制见 [client/README.md](client/README.md)；测试命令 `make client-test`。
+
 ## 端口与资源
 
 宿主机上 5432 / 3306 / 8080 / 9200 / 9092 已被占用，因此做了端口重映射：控制库 **55430**、源库 **55433**、MySQL **33060**、Doris FE **19030**、DataHub GMS **18080**、DataHub UI **9002**。状态保存在命名卷里，`make down` 只停容器、不删数据。
@@ -117,6 +134,7 @@ core profile 是日常默认。full profile 额外需要约 12 GiB 镜像与 4�
 ```
 backend/      FastAPI API + query/agent worker（同一镜像）、Alembic、测试
 frontend/     React SPA、生成的 OpenAPI 类型、Playwright 旅程
+client/       不依赖第三方运行时库的 Python 客户端与 CLI（只走公共 API）、测试
 demo/         确定性生成器、场景、装载器
 metadata/     版本化契约：recipes/、semantic/、metrics/、relations/
 ingestion/    DataHub ingestion runner 与声明式血缘发布器
@@ -128,6 +146,7 @@ compose.yaml  core 与 full profile；compose.dev.yaml 负责发布 DB 端口
 
 ## 已知限制
 
+- Python 客户端（`client/`）目前只在 socket 级 API stub 上验证，尚未对真实栈运行；首次真实栈运行是剩余的验收步骤（见 `client/README.md` 与 [docs/acceptance.md](docs/acceptance.md) 的 2026-11-14 记录）。
 - 模型动作限定为对比、维度拆解和一次已声明的因子分解；执行仍受材料性、权限、查询预算和深度限制，未配置模型时使用规则路径。
 - 结构化输出校验失败后最多修复一次，两次调用均计入预算；仍不合法则明确失败。
 - 记忆采用本地中英分析概念向量和词／字符特征，尚非通用预训练 embedding 模型。每次最多召回 200 条指标候选，经团队／个人作用域和源数据权限过滤后排序。每个用户至多一个团队；无团队时记忆仅本人可见。团队变更不会迁移历史记忆。启动前须应用迁移 `e4b8a1c79d20`。已完成双作者、3 个分析／2 个查询 worker、4 个记忆 worker 的两分钟有界持续负载验证；不代表过夜运行或生产 SLO。

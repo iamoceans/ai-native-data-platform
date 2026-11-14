@@ -3159,3 +3159,85 @@ notice "A form field element should have an id or name attribute" still applies
 to the two credential inputs (count 2, down from 3 with the selector removed).
 No backend, migration or API contract changed, so the service matrix and A09
 were not rerun.
+
+## Programmatic client — Python SDK and CLI (2026-11-14)
+
+Added `client/`: a dependency-free Python client (3.9+) and the `oceanus` CLI over
+the public HTTP API. It covers the six requested workflows - query data, task
+scheduling view, rerun, catalog tables, table lineage, and time-window task
+mutation (plus `retime`, which rewrites an analysis date window and submits it as
+a child task). No backend route, DTO, migration, worker or SQL-safety code
+changed.
+
+Observed (repository root):
+
+- `uv run --project backend --frozen pytest client/tests -q` -> first run
+  **34 passed** (19.13 s); after the review fixes below **43 passed** (23.51 s);
+  after the medium-severity review fixes **65 passed, 1 skipped** (28.50 s; the
+  skip is the POSIX-only 0600 assertion). `--cov=client/oceanus_client` reports
+  **84%** statements (formatting 96%, timeutil 100%, cli 76%).
+- `python -m unittest discover -s client/tests -t client` -> **51 tests, OK**
+  (30.82 s) for the class-based subset; pytest is the canonical runner and covers
+  the additional pytest-style formatting/time/credential units (**65 passed,
+  1 skipped**).
+- `python -m oceanus_client --version` -> `oceanus-client 0.1.0`; `--help` lists
+  login, logout, whoami, datasources, tables, lineage, sql and the jobs group.
+- Process-level CLI run against the stub API (`client/tests/cli_demo.py`, each
+  command is a separate `python -m oceanus_client` process):
+  `login`, `tables --json`, `lineage ads_revenue_daily --depth 2`,
+  `sql "select * from ads_revenue_daily" --datasource pg_demo`, `jobs list`,
+  `jobs scheduling`, `jobs rerun <id> --json`,
+  `jobs modify --since -2h --until now --action cancel --dry-run`,
+  `jobs retime <id> --current-start 2026-11-05 --current-end 2026-11-12 --json`
+  -> **exit 0 for all nine**; the lineage render showed
+  `public.fact_orders -> public.ads_revenue_daily [declared_by_demo_pipeline]`,
+  the query printed 3 rows, and the scheduling view reported
+  `my queued: 1  my running: 2  my waiting: 1` against the stub's
+  `/health/ready` counters.
+
+Covered by the stub suite (real socket, cookies, CSRF validation, pagination,
+platform error envelope): login/identity, client-side and server-side CSRF
+refusal, catalog paging and repeated-cursor detection, table resolution (exact,
+schema-qualified, ambiguous) and non-UUID id refusal, lineage direction/depth,
+submit/poll/page, query failure, idempotent submission replay, wait timeout,
+server limit bounds, result-expiry mapping, row-cap warnings, created-at window
+filtering, per-kind scan budgets with partial-coverage reporting, scheduling
+snapshot (queued / running / waiting), rerun (analysis endpoint and query
+resubmission), cancel, windowed modify (applied / skipped / planned / no-write
+dry run / no fabricated new id on cancel), retime (settled-source guard,
+completeness, session conflict), CLI JSON/CSV output and exit codes 0/1/2/3/4.
+
+An independent review pass on the same day found and this delivery fixed:
+`modify_window` silently dropping its truncation flag and one kind starving the
+other's scan budget (now per-kind budgets, `ModifyReport.scanned/truncated`, a
+`PARTIAL` line and exit 1); `client.tables(limit=...)` raising TypeError (now an
+alias); `retime` accepting a running analysis and hiding `SESSION_BUSY` (now a
+guard plus surfaced details, with a stub that models the conflict); the README
+claiming `QueryFailed` for expired results while the transport raised `ApiError`
+(now mapped); analysis fixtures carrying a `started_at` the DTO never sends;
+server limit bounds, UUID path guards, a cursor-loop guard, cancel-path
+`new_task_id`, `--param` silently dropped for analyses, and single-backtick
+README fences. The stub now also validates `AnalysisContext` and refuses a busy
+session, so those paths are exercised rather than assumed.
+
+A second, medium-severity pass fixed:
+
+- `retime()` now filters the stored context to the `AnalysisContext` field set
+  before posting it, so a legacy/extra key cannot turn the request into a 422.
+- `scan_detail()` separates the caller's `--limit` (`limit_reached`) from the
+  per-kind `--scan` budget (`truncated`). `ModifyReport` reports both, the CLI
+  prints `LIMITED` (exit 0) versus `PARTIAL` (exit 1), and `scan()` keeps its
+  three-value return for existing callers.
+- Credential-permission docs now state the POSIX-only `0600` guarantee; on
+  Windows the token relies on the user-profile ACL.
+- Tests grew from 43 to **65 passed + 1 skipped** with formatting, timestamp and
+  credential-store units, CLI table/CSV/parameter/exit-code cases, and explicit
+  limit-versus-budget and retime-context regression tests.
+
+**Not executed:** a live-stack run. `docker.exe ps` failed with
+`open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified`
+(the Docker Desktop daemon was not running), so no core stack was available. The
+backend static suite, service matrix, A09, browser journeys and a real-model
+conversation were therefore **not** rerun; no backend code changed. The first run
+against a real stack remains the open acceptance step, and `client/README.md`
+states the same boundary.

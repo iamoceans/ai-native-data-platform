@@ -1,0 +1,18 @@
+[project]
+name = "oceanus-client"
+version = "0.1.0"
+description = "Programmatic client and CLI for the Oceanus governed data platform"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "Apache-2.0" }
+dependencies = []
+
+[project.scripts]
+oceanus = "oceanus_client.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["oceanus_client*"]

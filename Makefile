@@ -38,7 +38,7 @@ SCENARIO ?= ecpm_drop
 DEMO_RUN ?= $(shell ls -td runtime/demo/*/ 2>/dev/null | head -n1 | xargs -r -n1 basename)
 
 .PHONY: help doctor doctor-full setup-secrets up-core up-full down migrate bootstrap \
-        test-core test-unit test-integration test-security smoke-core \
+        test-core test-unit test-integration test-security client-test smoke-core \
         api-spec types build-core logs ps seed-sources up-full-data \
         demo-generate demo-load demo-lineage metadata-sync demo-verify eval-agent \
         verify-a12 verify-a15 reset-demo smoke-full evaluate-live llm-check align-sources
@@ -98,6 +98,9 @@ test-unit: ## Unit tests (no services required)
 
 test-security: ## SQL attack corpus and permission boundary tests
 	uv run --project backend --frozen pytest backend/tests/security -m "not integration"
+
+client-test: ## Client SDK/CLI tests against the socket-level API stub (no services)
+	uv run --project backend --frozen pytest client/tests -q
 
 test-integration: db-up-dev ## Integration tests against the real control/source PostgreSQL
 	AIND_DATABASE_URL="$(TEST_DATABASE_URL)" AIND_TEST_SOURCE_URL="$(TEST_SOURCE_URL)" \

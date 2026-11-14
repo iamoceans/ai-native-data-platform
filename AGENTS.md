@@ -54,6 +54,8 @@ backend/      FastAPI API + query/agent workers (one image), Alembic, tests
                       memory + conversation turns + skills)
   tests/              unit / security / contract / integration
 frontend/     React 19 + Vite 8 SPA, OpenAPI-generated types, Playwright journeys
+client/       Python client + CLI over the public API (no third-party runtime
+              dependency), socket-level stub tests in client/tests/
 demo/         M4 deterministic generator, scenarios, schemas, loaders
 ingestion/    pinned DataHub ingestion image + platform runner / lineage publisher
 metadata/     versioned contracts: recipes/, semantic/, metrics/, relations/
@@ -76,6 +78,7 @@ Python always goes through uv, always frozen:
 ```bash
 uv run --project backend --frozen python <script>
 uv run --project backend --frozen pytest backend/tests/<suite> -q
+uv run --project backend --frozen pytest client/tests -q   # client SDK/CLI
 ```
 
 Bring-up from blank: `setup-secrets` -> `doctor` -> `up-core` -> `migrate` ->
@@ -87,6 +90,7 @@ Test suites (markers: `integration`, `security`, `contract`):
 | Suite | Command | Services |
 |---|---|---|
 | static | `pytest backend/tests/unit backend/tests/security backend/tests/contract -q` | none |
+| client | `make client-test` (`pytest client/tests -q`) | none - stub API over a real socket |
 | integration | `make test-integration` | control + source PostgreSQL |
 | full matrix | `make test-full` | PG + MySQL + Doris (+ DataHub if up) |
 | schema contract | `scripts/verify_schema.py` | control DB |

@@ -80,6 +80,16 @@ Product and verification items (current status):
 - [x] Shared PostgreSQL login/password failure limits, bounded allocation and
       cross-process persistence; same-host dual API deployment acceptance.
 - [x] Per-poll SSE auth-session/user/grant rechecks and revoked event suppression.
+- [x] Programmatic Python client + CLI (`client/`): query data, scheduling view,
+      rerun/cancel, catalog tables, table lineage, created-at window mutation and
+      `retime`. Verified by **66** socket-level stub tests (65 passed, 1 POSIX-only
+      skip, 84% statement coverage) plus a process-level CLI run (9/9 exit 0). Two
+      independent review passes fixed per-kind scan budgets/partial reporting,
+      retime context filtering and guards, `--limit` versus `--scan` semantics,
+      limit bounds, UUID/cursor guards, expiry mapping and stub fidelity.
+      Live-stack run **not executed** (Docker daemon was not running); no backend
+      code changed, so backend/A09/browser suites were not rerun. See
+      `client/README.md` and `docs/acceptance.md` (2026-11-14).
 
 - [x] Conversation rename/archive/restore UI and archived-session browsing.
       Current archived transcripts remain readable and retain their composer draft.

@@ -133,6 +133,8 @@ backend/
                        memory + conversation turns + skills)
   tests/               unit, security, contract, integration, fixtures/datahub
 frontend/              React SPA + generated OpenAPI types + Playwright journeys
+client/                dependency-free Python client + CLI over the public API
+                       (client/oceanus_client, socket-level stub tests)
 demo/                  M4 generator, scenarios, schemas, loaders
 ingestion/             runner.py (ingestion worker) + publish_lineage.py (SDK)
 metadata/
@@ -147,6 +149,14 @@ scripts/               doctor, setup_secrets, smoke_core, verify_schema,
 
 `runtime/` (gitignored) holds generated demo runs, ingestion payloads and the
 evaluation ground truth; it is never mounted into the agent's metadata context.
+
+`client/` is a separate deliverable, not part of the API image: it speaks only the
+public HTTP API (session cookie + `X-CSRF-Token`), so it crosses the same
+authorization boundary as the SPA and never opens a database connection. Its
+scheduling view and time-window mutations are composed from the existing list,
+rerun and cancel endpoints; the platform exposes no cron scheduler, so "scheduling"
+means the `task_queue` state of the caller's visible tasks plus the readiness
+counters from `/health/ready`.
 
 ## Query lifecycle (M1)
 
