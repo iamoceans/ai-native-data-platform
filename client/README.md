@@ -13,6 +13,9 @@ so anything a person can do on the platform can be scripted:
 | Table lineage | `oceanus lineage <table>` | `client.catalog.lineage_for(...)` |
 | Mutate tasks in a time window | `oceanus jobs modify --since ... --until ... --action rerun / cancel` | `client.tasks.modify_window(...)` |
 
+The client is licensed under [APACHE2.0NC-1.0](LICENSE). Previously granted
+Apache-2.0 rights for earlier versions are unaffected.
+
 Python 3.9+. No third-party runtime dependency (stdlib `urllib`, `http.cookiejar`,
 `argparse`).
 

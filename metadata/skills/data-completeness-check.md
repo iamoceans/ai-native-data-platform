@@ -1,7 +1,7 @@
 ---
 name: data-completeness-check
 description: 数据完整性检查：在解释任何变化之前，先确认期间是否完整、口径是否可比。
-license: Apache-2.0
+license: LicenseRef-APACHE2.0NC-1.0
 compatibility: 依赖平台已有的完整性判定与 PARTIAL 规则；不自行推算完整性。
 metadata:
   askdata:
