@@ -1,14 +1,14 @@
+APACHE 2.0 + NO CLAUDE License (APACHE2.0NC-1.0)
+SPDX-License-Identifier: LicenseRef-APACHE2.0NC-1.0
 
-                                 Apache License
-                           Version 2.0, January 2004
-                        http://www.apache.org/licenses/
+This custom license differs from the Apache License, Version 2.0.
 
    TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 
    1. Definitions.
 
       "License" shall mean the terms and conditions for use, reproduction,
-      and distribution as defined by Sections 1 through 9 of this document.
+      and distribution as defined by Sections 1 through 10 of this document.
 
       "Licensor" shall mean the copyright owner or entity authorized by
       the copyright owner that is granting the License.
@@ -65,17 +65,19 @@
       subsequently incorporated within the Work.
 
    2. Grant of Copyright License. Subject to the terms and conditions of
-      this License, each Contributor hereby grants to You a perpetual,
-      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      copyright license to reproduce, prepare Derivative Works of,
+      this License, including Section 10, each Contributor hereby grants
+      to You a perpetual, worldwide, non-exclusive, no-charge, royalty-free,
+      irrevocable (except as stated in Section 10) copyright license to
+      reproduce, prepare Derivative Works of,
       publicly display, publicly perform, sublicense, and distribute the
       Work and such Derivative Works in Source or Object form.
 
    3. Grant of Patent License. Subject to the terms and conditions of
-      this License, each Contributor hereby grants to You a perpetual,
-      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      (except as stated in this section) patent license to make, have made,
-      use, offer to sell, sell, import, and otherwise transfer the Work,
+      this License, including Section 10, each Contributor hereby grants
+      to You a perpetual, worldwide, non-exclusive, no-charge, royalty-free,
+      irrevocable (except as stated in this Section 3 and Section 10)
+      patent license to make, have made, use, offer to sell, sell, import,
+      and otherwise transfer the Work,
       where such license applies only to those patent claims licensable
       by such Contributor that are necessarily infringed by their
       Contribution(s) alone or by combination of their Contribution(s)
@@ -174,29 +176,60 @@
       incurred by, or claims asserted against, such Contributor by reason
       of your accepting any such warranty or additional liability.
 
+   10. Anthropic Exclusion.
+
+      (a) "Excluded Party" means Anthropic, PBC, its successors and assigns,
+          and any entity that controls, is controlled by, or is under
+          common control with any of them, using the definition of control
+          in Section 1. It also means any person or entity when acting on
+          behalf of or at the direction of any of the foregoing. Activity
+          carried out through automated systems operated by or for an
+          Excluded Party is treated as activity of that Excluded Party.
+
+      (b) This Section 10 limits the scope of all permissions granted by
+          this License, including the copyright and patent licenses in
+          Sections 2 and 3. No permission is granted to any Excluded Party
+          under this License. Each Contributor reserves its rights in the
+          Work against Excluded Parties, including rights to authorize
+          crawling, scraping, text and data mining, model training, and
+          evaluation, to the extent permitted by applicable law. This
+          paragraph also constitutes an express reservation for purposes
+          of Article 4(3) of Directive (EU) 2019/790 where applicable.
+
+      (c) As a condition of exercising the permissions in this License,
+          You may not grant or purport to grant any permission under this
+          License to an Excluded Party, or knowingly supply the Work or
+          covered portions of a Derivative Work to an Excluded Party,
+          directly or through an intermediary. Any sublicense purporting
+          to grant such permission is outside the scope of this License.
+          Any redistribution or sublicense must preserve this Section 10
+          as to the Work and its covered portions in Derivative Works,
+          including when You apply different terms under Section 4.
+
+      (d) Making the Work generally available in a public repository or
+          on a public website is permitted and does not by itself constitute
+          knowingly supplying the Work to an Excluded Party under Section
+          10(c). Independent use by other licensees remains permitted
+          subject to this License and conveys no permission to any
+          Excluded Party.
+
+      (e) A violation of this Section 10 automatically terminates the
+          violating licensee's permissions under this License without
+          affecting compliant downstream recipients. A licensee who is
+          not an Excluded Party regains those permissions if it cures an
+          unintentional violation within 30 days of receiving written
+          notice. If any provision in this Section 10 is held unenforceable,
+          the remaining provisions continue to apply to the fullest extent
+          permitted by law.
+
    END OF TERMS AND CONDITIONS
 
-   APPENDIX: How to apply the Apache License to your work.
+   APPENDIX. Applying this License to Your Work.
 
-      To apply the Apache License to your work, attach the following
-      boilerplate notice, with the fields enclosed by brackets "[]"
-      replaced with your own identifying information. (Don't include
-      the brackets!)  The text should be enclosed in the appropriate
-      comment syntax for the file format. We also recommend that a
-      file or class name and description of purpose be included on the
-      same "printed page" as the copyright notice for easier
-      identification within third-party archives.
+      Include this license text with Your Work and identify the covered
+      material using a notice such as the following. Replace the bracketed
+      fields with the year and copyright holder's name.
 
-   Copyright [yyyy] [name of copyright owner]
-
-   Licensed under the Apache License, Version 2.0 (the "License");
-   you may not use this file except in compliance with the License.
-   You may obtain a copy of the License at
-
-       http://www.apache.org/licenses/LICENSE-2.0
-
-   Unless required by applicable law or agreed to in writing, software
-   distributed under the License is distributed on an "AS IS" BASIS,
-   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-   See the License for the specific language governing permissions and
-   limitations under the License.
+      Copyright [year] [copyright holder]
+      Licensed under APACHE2.0NC-1.0. See LICENSE.
+      SPDX-License-Identifier: LicenseRef-APACHE2.0NC-1.0
