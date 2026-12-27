@@ -437,9 +437,21 @@ security model's explicit non-goals are in [docs/security.md](docs/security.md).
 
 ## License
 
-Apache License 2.0 - see [LICENSE](LICENSE). Third-party components (PostgreSQL,
-MySQL, Doris, DataHub, and the dependencies pinned in `backend/uv.lock` and
-`frontend/package-lock.json`) keep their own licenses.
+Copyright (c) 2026 Oceanus contributors.
+
+Unless otherwise noted, the project's original material is licensed under
+[APACHE2.0NC-1.0](LICENSE), a custom Apache-style license with an exclusion for
+Anthropic, PBC and related parties. It is source-available, not an OSI-approved
+open source license. Previously granted Apache-2.0 rights for earlier versions
+are unaffected. The license text comes from
+[tacticodotai/apache2.0nc](https://github.com/tacticodotai/apache2.0nc).
+
+Third-party components (PostgreSQL, MySQL, Doris, DataHub, and the dependencies
+pinned in `backend/uv.lock` and `frontend/package-lock.json`) keep their own
+licenses. In particular, the Apache-licensed
+[`infra/doris/docker-compose.official.yaml`](infra/doris/docker-compose.official.yaml)
+retains its original notice; a copy of Apache-2.0 is in
+[`LICENSES/Apache-2.0.txt`](LICENSES/Apache-2.0.txt).
 
 Account analysis defaults (metric, up to three allowed dimensions and off/auto
 skills) are saved in personal settings and seed new conversations only. Explicit

@@ -172,7 +172,11 @@ compose.yaml  core 与 full profile；compose.dev.yaml 负责发布 DB 端口
 
 ## 许可
 
-Apache License 2.0，见 [LICENSE](LICENSE)。第三方组件（PostgreSQL、MySQL、Doris、DataHub，以及 `backend/uv.lock` 与 `frontend/package-lock.json` 中 pin 的依赖）各自保留其许可证。
+Copyright (c) 2026 Oceanus contributors.
+
+除另有说明外，项目原创内容采用 [APACHE2.0NC-1.0](LICENSE)：这是基于 Apache 风格、排除 Anthropic, PBC 及相关方的自定义许可证。该许可证允许查看源码，但不符合 OSI 的开源定义。此前版本已按 Apache-2.0 授予的权利不受影响。许可证文本来自 [tacticodotai/apache2.0nc](https://github.com/tacticodotai/apache2.0nc)。
+
+第三方组件（PostgreSQL、MySQL、Doris、DataHub，以及 `backend/uv.lock` 与 `frontend/package-lock.json` 中 pin 的依赖）各自保留其许可证。其中 [`infra/doris/docker-compose.official.yaml`](infra/doris/docker-compose.official.yaml) 保留原有的 Apache 许可声明；Apache-2.0 许可文本见 [`LICENSES/Apache-2.0.txt`](LICENSES/Apache-2.0.txt)。
 
 ## 个人设置与会话历史
 

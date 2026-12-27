@@ -1,7 +1,7 @@
 ---
 name: revenue-change-reading
 description: 读收入变化：先核实口径与完整性，再按平台与渠道定位，最后区分相关与因果。
-license: Apache-2.0
+license: LicenseRef-APACHE2.0NC-1.0
 compatibility: 依赖 ads_revenue / total_revenue 指标与既有对比、贡献分解能力；不提供预测或外部数据。
 metadata:
   askdata:

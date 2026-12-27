@@ -1,7 +1,7 @@
 ---
 name: channel-contribution
 description: 渠道贡献分析：按广告网络与平台拆分收入变化，识别集中度与相互抵消的片段。
-license: Apache-2.0
+license: LicenseRef-APACHE2.0NC-1.0
 compatibility: 依赖 ads_revenue 指标与既有贡献分解；不做渠道成本或 LTV 分析（平台没有这些数据）。
 metadata:
   askdata:
