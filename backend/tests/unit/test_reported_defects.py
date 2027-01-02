@@ -141,7 +141,7 @@ def test_observer_uses_period_total_and_composition(monkeypatch, kind, formula, 
         else:
             add(period, "ecpm", ["2", "8"])
             add(period, "ecpm", [value], total=True)
-    results = iter([NS(storage_key=item["query_id"], expires_at=None) for item in descriptors])
+    results = iter([NS(storage_key=item["query_id"], expires_at=None, truncated=False) for item in descriptors])
     db = NS(execute=lambda *args: NS(scalar_one=lambda: next(results)))
     monkeypatch.setattr(runner, "get_result_store", lambda: NS(read_json=lambda key: payloads[key]))
     monkeypatch.setattr(runner.analyses_repo, "list_steps", lambda *args: [])

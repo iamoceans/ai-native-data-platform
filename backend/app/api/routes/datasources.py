@@ -7,7 +7,7 @@ import uuid
 from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy.orm import Session
 
-from app.api.deps import current_auth, get_db, get_settings_dep, get_trace_id, require_admin, require_csrf
+from app.api.deps import current_auth, db_session, get_settings_dep, get_trace_id, require_admin, require_csrf
 from app.api.dto import (
     DatasourceCreate,
     DatasourceListResponse,
@@ -54,7 +54,7 @@ def _page(request: Request, settings: Settings) -> tuple[int, int]:
 def list_datasources(
     request: Request,
     _auth: AuthContext = Depends(current_auth),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
 ) -> DatasourceListResponse:
     limit, offset = _page(request, settings)
@@ -78,7 +78,7 @@ def create_datasource(
     payload: DatasourceCreate,
     request: Request,
     auth: AuthContext = Depends(require_csrf),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
 ) -> DatasourceResponse:
     if "admin.manage" not in auth.capabilities:
@@ -103,7 +103,7 @@ def patch_datasource(
     payload: DatasourcePatch,
     request: Request,
     auth: AuthContext = Depends(require_csrf),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
 ) -> DatasourceResponse:
     if "admin.manage" not in auth.capabilities:
@@ -129,7 +129,7 @@ def test_datasource(
     datasource_id: uuid.UUID,
     request: Request,
     auth: AuthContext = Depends(require_csrf),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
 ) -> DatasourceTestResponse:
     if "admin.manage" not in auth.capabilities:
@@ -155,7 +155,7 @@ def sync_datasource(
     datasource_id: uuid.UUID,
     request: Request,
     auth: AuthContext = Depends(require_csrf),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
 ) -> IngestionTaskResponse:
     """Queue a DataHub ingestion for the datasource's registered datasets."""
@@ -178,7 +178,7 @@ def sync_datasource(
 def get_ingestion(
     ingestion_id: uuid.UUID,
     auth: AuthContext = Depends(current_auth),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> IngestionTaskResponse:
     task = session.get(IngestionTask, ingestion_id)
     if task is None:

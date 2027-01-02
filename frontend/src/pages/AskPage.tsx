@@ -337,7 +337,7 @@ export function AskPage() {
         currentEnd: scope.currentEnd,
         dimensions: scope.dimensions,
         filters: parseFilters(scope.filterText),
-        dataComplete: scope.dataCompleteState === "complete",
+        completeness: scope.dataCompleteState,
       });
     },
     onSuccess: (created, submission) => {

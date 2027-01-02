@@ -75,11 +75,12 @@ def run_query_worker(settings: Settings | None = None, stop: StopFlag | None = N
     logger.info("query worker started", extra={"worker_id": worker_id})
 
     while not stop.is_set():
-        claimed = None
         try:
             with session_scope() as session:
                 claimed = scheduler.claim_next(session, worker_id=worker_id, settings=settings)
         except Exception:
+            # A claim is usable only after the transaction commits.
+            claimed = None
             logger.exception("claim failed", extra={"worker_id": worker_id})
         if claimed is None:
             if once:

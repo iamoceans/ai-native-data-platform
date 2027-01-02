@@ -235,6 +235,20 @@ for (const kind of ['send', 'binding'] as const) {
  });
 }
 
+for (const completeness of ['unknown', 'incomplete', 'complete']) {
+ test('one-shot analysis preserves completeness ' + completeness, async ({page}) => {
+  const {control, analyses} = await fixture(page);
+  control.conversationalDisabled = true;
+  await page.getByTestId('scope-completeness').selectOption(completeness);
+  await page.getByTestId('conversation-input').fill('compare');
+  await page.getByTestId('conversation-send').click();
+  await expect.poll(() => analyses.length).toBe(1);
+  expect(analyses[0].context).toMatchObject({
+   completeness, data_complete: completeness === 'complete',
+  });
+ });
+}
+
 test('legacy fallback submits the same explicit filters', async ({page}) => {
  const { control, analyses } = await fixture(page);
  control.conversationalDisabled = true;

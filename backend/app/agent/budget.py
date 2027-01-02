@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 
 from app.ids import utcnow
+from app.config import Settings
 
 
 class BudgetExceeded(RuntimeError):
@@ -32,6 +33,18 @@ class AnalysisBudget:
     sql_repairs: int = 0
     started_monotonic: float = 0.0
     deadline_at: str | None = None
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> "AnalysisBudget":
+        return cls.start(
+            max_input_tokens=settings.agent_max_input_tokens,
+            max_output_tokens=settings.agent_max_output_tokens,
+            max_model_calls=settings.agent_max_tool_calls,
+            max_tool_calls=settings.agent_max_tool_calls,
+            max_queries=settings.agent_max_queries,
+            max_sql_repairs=settings.agent_max_sql_repairs,
+            max_wall_seconds=settings.agent_max_wall_seconds,
+        )
 
     @classmethod
     def start(cls, *, deadline_at: str | None = None, **limits: int) -> "AnalysisBudget":

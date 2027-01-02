@@ -135,7 +135,29 @@ def _run_analysis_until_settled(admin_client, analysis_id: str, *, max_rounds: i
     return admin_client.get(f"/api/v1/analyses/{analysis_id}").json()
 
 
-def test_analysis_adapts_with_driver_decomposition(admin_client, integration_env):
+def test_direct_and_rerun_budgets_start_from_settings(admin_client, monkeypatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "agent_max_queries", 1)
+    monkeypatch.setattr(settings, "agent_max_tool_calls", 3)
+    monkeypatch.setattr(settings, "agent_max_wall_seconds", 10)
+    task_id = _submit_analysis(admin_client, key="limits", question="Compare", context={
+        "metric_key": "unregistered", "baseline_start": "2026-09-01", "baseline_end": "2026-09-02",
+        "current_start": "2026-09-02", "current_end": "2026-09-03",
+    })
+    for attempt in range(2):
+        detail = admin_client.get(f"/api/v1/analyses/{task_id}").json()
+        assert detail["budget"]["max_queries"] == 1
+        assert detail["budget"]["max_wall_seconds"] == 10
+        assert detail["budget"]["max_model_calls"] == detail["budget"]["max_tool_calls"] == 3
+        if attempt == 0:
+            assert admin_client.post(f"/api/v1/analyses/{task_id}/cancel").is_success
+            rerun = admin_client.post(f"/api/v1/analyses/{task_id}/rerun", headers={"Idempotency-Key": "child"})
+            assert rerun.status_code == 202, rerun.text
+            task_id = rerun.json()["analysis_id"]
+
+
+@pytest.mark.parametrize("filters", [{}, {"platform": "android"}])
+def test_analysis_adapts_with_driver_decomposition(admin_client, integration_env, filters):
     """A material change plus a declared impressions metric buys one more step."""
     setup_datasource_and_grants(
         admin_client,
@@ -194,10 +216,10 @@ def test_analysis_adapts_with_driver_decomposition(admin_client, integration_env
             "metric_key": "fixture_ads_revenue",
             "baseline_start": "2026-09-01",
             "baseline_end": "2026-09-02",
-            "current_start": "2026-09-09",
+            "current_start": "2026-09-07" if filters else "2026-09-09",
             "current_end": "2026-09-11",
             "dimensions": ["country"],
-            "filters": {},
+            "filters": filters,
             "data_complete": True,
         },
     )
@@ -218,6 +240,22 @@ def test_analysis_adapts_with_driver_decomposition(admin_client, integration_env
         if item["kind"] == "driver_decomposition"
     )
     assert drivers["status"] == "ok"
+    if filters:
+        import psycopg
+        from tests.helpers import source_dsn
+
+        country = detail["state"]["observations"]["target"]["key"][0]
+        with psycopg.connect(source_dsn(integration_env["source_url"])) as conn:
+            for period, start, end in (("baseline", "2026-09-01", "2026-09-02"),
+                                       ("current", "2026-09-07", "2026-09-11")):
+                expected = conn.execute(
+                    "SELECT SUM(impressions) FROM fixture_metrics WHERE platform = %s "
+                    "AND country = %s AND dt >= %s AND dt < %s", ("android", country, start, end)
+                ).fetchone()[0]
+                assert Decimal(drivers[f"impressions_{period}"]) == expected
+        companions = [q for q in detail["state"]["queries"] if q["role"] == "driver_impressions"]
+        assert len(companions) == 2
+        assert all(q["filters"] == {"country": country, "platform": "android"} for q in companions)
     residual = abs(
         Decimal(str(drivers["impression_effect"]))
         + Decimal(str(drivers["ecpm_effect"]))
@@ -361,7 +399,7 @@ def test_analysis_repairs_a_dropped_dimension_within_budget(admin_client, integr
         _source_execute(integration_env["source_url"], "DROP TABLE IF EXISTS public.drift_probe")
 
 
-def test_chart_artifact_reads_and_drills_down(admin_client, integration_env):
+def test_chart_artifact_reads_and_drills_down(admin_client, integration_env, monkeypatch):
     """The report's chart is readable, permission-checked and drillable (M6)."""
     setup_datasource_and_grants(
         admin_client, integration_env["source_url"], grant_roles=["admin"]
@@ -432,6 +470,8 @@ def test_chart_artifact_reads_and_drills_down(admin_client, integration_env):
     assert bounded.status_code == 200
     assert len(bounded.json()["data"]) == 1
 
+    monkeypatch.setattr(get_settings(), "agent_max_queries", 1)
+    monkeypatch.setattr(get_settings(), "agent_max_wall_seconds", 10)
     drilled = admin_client.post(
         f"/api/v1/charts/{chart_id}/drilldown",
         json={"dimension": "country", "value": top["dimension_values"][0], "period": "current"},
@@ -441,6 +481,8 @@ def test_chart_artifact_reads_and_drills_down(admin_client, integration_env):
     assert drilled.json()["parent_id"] == analysis_id
     child = admin_client.get(f"/api/v1/analyses/{child_id}").json()
     assert child["parent_id"] == analysis_id
+    assert child["budget"]["max_queries"] == 1
+    assert child["budget"]["max_wall_seconds"] == 10
     assert child["context"]["filters"]["country"] == top["dimension_values"][0]
     assert child["context"]["dimensions"] == ["platform"]
 

@@ -16,9 +16,18 @@ walks the whole loop against real services:
 from __future__ import annotations
 
 import os
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event, update
+
+from app.db import session_scope
+from app.ids import utcnow
+from app.models.orm import Permission
+from app.repositories import datasets
 
 from tests.conftest import login
 from tests.helpers import drain_worker, setup_datasource_and_grants, wait_for_query
@@ -50,6 +59,53 @@ def _run_query(client, datasource_id: str, sql: str):
         return submitted
     drain_worker()
     return wait_for_query(client, submitted.json()["query_id"])
+
+
+def test_concurrent_renewal_and_approval(admin_client, app, viewer, source):
+    dataset_id = source.dataset_ids["fixture_metrics"]
+    role_id = next(r["id"] for r in admin_client.get("/api/v1/admin/roles").json() if r["name"] == "viewer")
+    payload = {"role_id": role_id, "dataset_id": dataset_id, "action": "query"}
+    route = "/api/v1/admin/grants"
+    with _viewer_client(app, viewer) as client:
+        requested = client.post("/api/v1/permission-requests", json={"dataset_id": dataset_id, "reason": "test"})
+        request_id = requested.json()["id"]
+
+    def expire():
+        with session_scope() as session:
+            session.execute(update(Permission).where(
+                Permission.role_id == uuid.UUID(role_id), Permission.dataset_id == uuid.UUID(dataset_id)
+            ).values(expires_at=utcnow() - timedelta(seconds=1)))
+
+    assert admin_client.post(route, json=payload).status_code == 201
+    expire()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        attempts = list(pool.map(lambda _: admin_client.post(route, json=payload), range(2)))
+        assert sorted(r.status_code for r in attempts) == [201, 409]
+        expire()
+        approval = f"/api/v1/admin/permission-requests/{request_id}/approve"
+        attempts = list(pool.map(lambda _: admin_client.post(
+            approval, json={"role_id": role_id, "action": "query"}
+        ), range(2)))
+        assert sorted(r.status_code for r in attempts) == [200, 409]
+    with session_scope() as session:
+        for action in ["discover", "query"]:
+            assert datasets.has_dataset_action(session, [uuid.UUID(role_id)], uuid.UUID(dataset_id), action)
+
+
+def test_authorized_catalog_is_one_query_and_allows_split_roles(admin_client, source):
+    roles = {r["name"]: uuid.UUID(r["id"]) for r in admin_client.get("/api/v1/admin/roles").json()}
+    dataset_id = uuid.UUID(source.dataset_ids["fixture_metrics"])
+    with session_scope() as session:
+        session.execute(update(Permission).where(
+            Permission.dataset_id == dataset_id, Permission.action == "query"
+        ).values(role_id=roles["analyst"]))
+        source_id = uuid.UUID(source.datasource_id)
+        assert dataset_id not in {d.id for d in datasets.queryable_datasets(session, source_id, [roles["admin"]])}
+        calls = []
+        event.listen(session.connection(), "before_cursor_execute", lambda *args: calls.append(args[2]))
+        rows = datasets.queryable_datasets(session, source_id, [roles["admin"], roles["analyst"]])
+        assert len(calls) == 1
+        assert dataset_id in {d.id for d in rows}
 
 
 def test_request_approval_creates_the_real_grant_and_unlocks_the_query(

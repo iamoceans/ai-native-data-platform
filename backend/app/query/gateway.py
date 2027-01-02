@@ -79,12 +79,7 @@ def compile_query(
 
     # Resolve only within the authorized catalog: hidden names must not affect
     # ambiguity errors, column validation, or source introspection.
-    datasets = [
-        row for row in datasets_repo.list_datasets_for_datasource(session, datasource.id)
-        if row.active
-        and datasets_repo.has_dataset_action(session, auth.role_ids, row.id, DatasetAction.QUERY)
-        and datasets_repo.has_dataset_action(session, auth.role_ids, row.id, DatasetAction.DISCOVER)
-    ]
+    datasets = datasets_repo.queryable_datasets(session, datasource.id, auth.role_ids)
     schema_cache: dict[uuid.UUID, list[dict]] = {}
     snapshot_ids: dict[uuid.UUID, uuid.UUID | None] = {}
 

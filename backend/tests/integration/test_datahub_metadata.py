@@ -280,6 +280,56 @@ def _load_runner_module():
     return module
 
 
+def test_ingestion_renewal_and_stale_publication(admin_client, integration_env, monkeypatch):
+    import threading
+    import psycopg
+    from app.db import session_scope
+    from app.repositories import queue
+
+    setup = setup_datasource_and_grants(admin_client, integration_env["source_url"])
+    response = admin_client.post(f"/api/v1/datasources/{setup.datasource_id}/sync")
+    assert response.status_code == 202, response.text
+    task_id = response.json()["id"]
+    dataset_id = setup.dataset_ids["fixture_metrics"]
+    runner = _load_runner_module()
+    dsn = integration_env["database_url"].replace("postgresql+psycopg://", "postgresql://")
+    with psycopg.connect(dsn) as conn:
+        first = runner.claim_task(conn, "ingest")
+        assert first["task_id"] == task_id
+        renewed = threading.Event()
+        renew = runner.renew_claim
+
+        def tracked_renew(connection, claim):
+            if renew(connection, claim):
+                renewed.set()
+                return True
+            return False
+
+        with monkeypatch.context() as patch:
+            patch.setattr(runner, "LEASE_SECONDS", 1)
+            patch.setattr(runner, "connect", lambda: psycopg.connect(dsn))
+            patch.setattr(runner, "renew_claim", tracked_renew)
+            with runner.keep_lease(first):
+                assert renewed.wait(timeout=5)
+        conn.execute("UPDATE task_queue SET lease_until = now() - interval '1 second' WHERE resource_id=%s", (task_id,))
+        conn.commit()
+        assert not runner.renew_claim(conn, first)
+        with session_scope() as session:
+            assert queue.requeue_stale_ingestions(session)["requeued"] == 1
+        second = runner.claim_task(conn, "ingest")
+        assert second["fencing_token"] > first["fencing_token"]
+        assert not runner.renew_claim(conn, first)
+        assert not runner.finish_task(conn, first, status="SUCCEEDED", summary={}, error=None,
+                                      mapped={"public.fixture_metrics": "stale"})
+        assert conn.execute("SELECT datahub_urn FROM datasets WHERE id=%s", (dataset_id,)).fetchone()[0] is None
+        conn.commit()
+        assert runner.finish_task(conn, second, status="SUCCEEDED", summary={}, error=None,
+                                  mapped={"public.fixture_metrics": "current"})
+        assert not runner.finish_task(conn, first, status="FAILED", summary=None, error={})
+        assert conn.execute("SELECT datahub_urn FROM datasets WHERE id=%s", (dataset_id,)).fetchone()[0] == "current"
+        assert conn.execute("SELECT status FROM ingestion_tasks WHERE id=%s", (task_id,)).fetchone()[0] == "SUCCEEDED"
+
+
 def test_failed_ingestion_keeps_previous_mapping(admin_client, monkeypatch):
     """A failed ingestion must not delete the last successful URN mapping."""
     import psycopg

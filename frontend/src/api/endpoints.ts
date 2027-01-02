@@ -185,7 +185,7 @@ export interface CreateAnalysisInput {
   currentStart: string;
   currentEnd: string;
   dimensions: string[];
-  dataComplete: boolean;
+  completeness: "unknown" | "complete" | "incomplete";
   filters?: Record<string, string>;
   idempotencyKey?: string;
 }
@@ -205,7 +205,8 @@ export async function createAnalysis(input: CreateAnalysisInput): Promise<{ anal
         current_end: input.currentEnd,
         dimensions: input.dimensions,
         filters: input.filters ?? {},
-        data_complete: input.dataComplete,
+        completeness: input.completeness,
+        data_complete: input.completeness === "complete",
       },
     },
   });

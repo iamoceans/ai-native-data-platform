@@ -24,8 +24,9 @@ from __future__ import annotations
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
@@ -193,7 +194,11 @@ def _close(
 
 def _user_content(session: Session, turn: ConversationTurn) -> dict[str, Any]:
     row = session.get(AgentMessage, turn.user_message_id)
-    return analyses_repo.message_content(row) if row is not None else {}
+    if row is None:
+        return {}
+    content = analyses_repo.message_content(row)
+    content.setdefault("received_at", row.created_at.isoformat())
+    return content
 
 
 def _history(session: Session, turn: ConversationTurn) -> list[dict[str, Any]]:
@@ -237,6 +242,7 @@ def _metric_catalog(session: Session) -> list[dict[str, Any]]:
     for row in rows:
         try:
             model = MetricDefinitionModel.model_validate(row.definition)
+            ZoneInfo(model.timezone)
         except Exception:
             continue
         catalog.append(
@@ -244,6 +250,7 @@ def _metric_catalog(session: Session) -> list[dict[str, Any]]:
                 "metric_key": row.metric_key,
                 "name": model.name,
                 "unit": model.unit,
+                "timezone": model.timezone,
                 "datasets": model.all_datasets,
                 "dimensions": sorted(model.allowed_dimensions or []),
             }
@@ -252,10 +259,10 @@ def _metric_catalog(session: Session) -> list[dict[str, Any]]:
     return catalog
 
 
-def _metric_table(session: Session) -> dict[str, set[str]]:
+def _metric_table(catalog: list[dict[str, Any]]) -> dict[str, set[str]]:
     """Registered metrics and their allowlisted dimensions (the validation source)."""
     return {
-        str(item["metric_key"]): set(item["dimensions"]) for item in _metric_catalog(session)
+        str(item["metric_key"]): set(item["dimensions"]) for item in catalog
     }
 
 
@@ -445,6 +452,7 @@ class TurnPreparation:
     skill_snapshot: dict[str, Any]
     metric_hint: str | None
     degraded: str | None
+    metric_dates: dict[str, date] | None = None
     checkpoint_version: int | None = None
     budget: TurnBudget | None = None
     claim: queue_repo.TurnClaim | None = None
@@ -516,29 +524,28 @@ def _prepare_turn(
         raise
 
     resolution = resolve_provider(settings)
-    metrics = _metric_table(session)
-    # What the model sees as the current scope already includes the values the
-    # user just typed in the scope panel; otherwise it would ask for what the
-    # turn itself provided (design 6.2: this turn's UI values are the first
-    # priority, above the confirmed scope).
-    effective, _ = resolve_scope_patch(
-        turn.context_before or {}, user_content, None
-    )
+    catalog = _metric_catalog(session)
+    metrics = _metric_table(catalog)
+    metric_dates: dict[str, date] = {}
     messages: list[dict[str, str]] = []
     if resolution.warning:
         _turn_event(session, turn, "turn.llm.degraded", {"reason": resolution.warning})
     if resolution.provider is not None:
+        received = datetime.fromisoformat(user_content["received_at"])
+        for item in catalog:
+            metric_dates[item["metric_key"]] = received.astimezone(ZoneInfo(item["timezone"])).date()
         messages = intent_layer.build_messages(
             question=str(user_content.get("text") or ""),
             resolved_scope=scope.describe_scope(effective),
             this_turn_patch=user_content.get("scope_patch"),
             history=_history(session, turn),
             metrics=[
-                {"metric_key": key, "allowed_dimensions": sorted(value)}
-                for key, value in metrics.items()
+                {"metric_key": item["metric_key"], "allowed_dimensions": item["dimensions"],
+                 "timezone": item["timezone"], "local_date": metric_dates[item["metric_key"]].isoformat()}
+                for item in catalog
             ],
             analyses=_recent_analyses(session, turn),
-            now=utcnow().isoformat(),
+            now=received.isoformat(),
             skill_candidates=skill_record.candidates,
             memory=_memory_brief(
                 session, metric_hint, role_ids=users_repo.role_ids_for_user(session, turn.user_id),
@@ -589,6 +596,7 @@ def _prepare_turn(
         skill_snapshot=skill_record.as_snapshot(),
         metric_hint=metric_hint,
         degraded=resolution.warning,
+        metric_dates=metric_dates,
         checkpoint_version=int(turn.checkpoint_version),
         budget=budget,
         claim=claim,
@@ -623,8 +631,18 @@ def _decide_turn(
     patch_reasons: list[str] = []
     model_patch: dict[str, Any] = {}
     if decision.scope_patch is not None:
-        patch_reasons.extend(intent_layer.resolve_relative_periods(decision, now=date.today()))
-        model_patch, reasons = intent_layer.validate_patch(decision, metrics=preparation.metrics)
+        ui = preparation.user_scope_patch or {}
+        proposed = decision.scope_patch
+        metric = ui.get("metric_key") or proposed.metric_key or preparation.context_before.get("metric_key")
+        if "metric_key" in (ui.get("clear") or []) or (
+            "metric_key" in (proposed.clear or []) and not ui.get("metric_key")
+        ):
+            metric = None
+        local_date = (preparation.metric_dates or {}).get(metric)
+        patch_reasons.extend(intent_layer.resolve_relative_periods(decision, now=local_date))
+        model_patch, reasons = intent_layer.validate_patch(
+            decision, metrics=preparation.metrics, effective_metric=metric
+        )
         patch_reasons.extend(reasons)
         # Invalid model dates must ask for clarification, not silently inherit
         # an older confirmed date. A valid explicit UI value still wins later.
@@ -699,6 +717,18 @@ def _apply_turn(
     merged, missing = resolve_scope_patch(
         preparation.context_before, user_content, resolution.model_patch
     )
+    ui = user_content.get("scope_patch") or {}
+    cleared = ui.get("clear") or []
+    reasons = resolution.patch_reasons
+    if any(reason.startswith("unknown_metric:") for reason in reasons) and not ui.get("metric_key"):
+        missing.append("metric_key")
+    invalid_dimensions = any(reason.startswith(
+        ("dimensions_without_metric", "dimensions_not_allowed:", "too_many_dimensions")
+    ) for reason in reasons)
+    if invalid_dimensions and ui.get("dimensions") is None and "dimensions" not in cleared:
+        missing.append("dimensions")
+    if "unresolved_relative_period" in reasons and not (ui.get("current_start") and ui.get("current_end")):
+        missing.extend(["current_start", "current_end"])
     if skill_snapshot.get("mode") == "auto" and merged.get("metric_key"):
         previous = list(skill_snapshot.get("loaded") or [])
         permitted = list(skill_snapshot.get("selected") or [])

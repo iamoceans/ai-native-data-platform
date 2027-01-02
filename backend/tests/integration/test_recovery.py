@@ -233,6 +233,22 @@ def test_datasource_capacity_blocks_across_users(ids):
     assert blocked is None, "datasource capacity should block the third execution"
 
 
+def test_stale_worker_cannot_execute_a_valid_claim(ids, monkeypatch):
+    from dataclasses import replace
+    from unittest.mock import Mock
+    from app.db import get_session_factory
+    from app.query import executor
+
+    make_queued_job(ids["user_id"], ids["datasource_id"])
+    with session_scope() as session:
+        claim = scheduler.claim_next(session, worker_id="worker", settings=get_settings())
+    prepare = Mock()
+    monkeypatch.setattr(executor, "prepare_execution", prepare)
+    executor.execute_claim(session_factory=get_session_factory(), store=get_result_store(),
+                           settings=get_settings(), claim=replace(claim, fencing_token=claim.fencing_token - 1))
+    prepare.assert_not_called()
+
+
 def test_result_ttl_expiry_and_cleanup(ids, admin_client):
     """Expired results return 410 and the reconciler removes files and rows."""
     import os
@@ -254,6 +270,14 @@ def test_result_ttl_expiry_and_cleanup(ids, admin_client):
         result = queries_repo.get_result(session, uuid.UUID(query_id))
         assert result is not None
         storage_key = result.storage_key
+        store = get_result_store()
+        orphan = store.publish(columns=[], rows_json=[], rows_typed=[], truncated=False)
+        store.defer_cleanup(result.query_id, result.id)
+        store.defer_cleanup(result.query_id, orphan.result_id)
+        scheduler.cleanup_ttl(session, get_settings(), store)
+        assert store.path_for(storage_key).exists()
+        assert not store.path_for(orphan.storage_key).exists()
+        assert not list(store.pending_cleanup())
         result.expires_at = utcnow() - timedelta(minutes=1)
 
     expired = admin_client.get(f"/api/v1/queries/{query_id}/results")

@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import uuid
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -171,6 +172,22 @@ class ResultStore:
             return json.loads(payload.decode("utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             raise ApiError(ErrorCode.RESULT_UNAVAILABLE, "result file is corrupt") from exc
+
+    def defer_cleanup(self, query_id: uuid.UUID, result_id: uuid.UUID) -> None:
+        pending = self._root / ".pending"
+        pending.mkdir(exist_ok=True)
+        (pending / f"{query_id}.{result_id}").touch()
+
+    def pending_cleanup(self) -> Iterator[tuple[uuid.UUID, uuid.UUID, Path]]:
+        pending = self._root / ".pending"
+        if not pending.is_dir():
+            return
+        for marker in pending.iterdir():
+            try:
+                query_id, result_id = map(uuid.UUID, marker.name.split("."))
+            except ValueError:
+                continue
+            yield query_id, result_id, marker
 
     def delete(self, storage_key: str) -> None:
         try:

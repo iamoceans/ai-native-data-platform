@@ -6,6 +6,124 @@ must not be reported as passing. Commands are reproducible from the repository
 root (Windows PowerShell for the recorded runs; the Makefile mirrors them for
 WSL2/Linux).
 
+## 2027-01-02 review fixes
+
+[All 15 review items](todo.md#2027-01-02-repository-review) have implementation
+changes and regression coverage. No API schema or database migration changed.
+The earlier same-day review below records the pre-fix baseline.
+
+### Verification on the updated tree
+
+| Check | Command | Observed |
+| --- | --- | --- |
+| Static backend | `uv run --project backend --frozen pytest backend/tests/unit backend/tests/security backend/tests/contract -m "not integration" -q --basetemp=runtime/fix15/static --tb=short` | 697 passed |
+| Service matrix | `uv run --project backend --frozen pytest backend/tests/integration backend/tests/contract -m integration -q --tb=short --basetemp=runtime/fix15/pg-tests` | 160 passed, 35 skipped, 31 deselected in 356.43 s |
+| SDK and CLI | `uv run --project backend --frozen pytest client/tests -q --basetemp=runtime/fix15/client --tb=short` | 66 passed, one POSIX-only mode check skipped on Windows |
+| Frontend units | `npm run test:unit` from `frontend/` | 17 passed |
+| Frontend build | `npm run typecheck` and `npm run build` from `frontend/` | Both exited 0 |
+| Mocked browser | `npm run test:regression -- --reporter=dot --output=../runtime/fix15/browser` from `frontend/` | 89 passed in 3.8 minutes |
+| Live browser | `node frontend/node_modules/@playwright/test/cli.js test --config frontend/playwright.config.ts --workers=1 --trace=off` with isolated state and output directories | 13 passed, one Spark journey skipped in 40.5 s |
+
+Total across the six test suites was **1,042 passed, 37 skipped, zero
+failures**. The integration marker deselected 31 cases, which are excluded
+from the integration count. The backend emitted two Starlette test-client
+deprecation warnings. On Windows the mocked test worker exited but its Vite
+server needed to be stopped to complete teardown. The fresh-device mock
+now serves a proper metrics list.
+
+- The service run used isolated control and source databases on a disposable
+  native PostgreSQL 17.10 cluster on loopback. The source reader had SELECT
+  access. The TLS test checked an encrypted read-only connection. No existing
+  development databases were used. Database tests truncate their target tables.
+- The integration tests exercised loss of the commit acknowledgment after real
+  commits, a rollback before commit, deferred cleanup, expired grant renewal
+  and concurrent approvals. Five concurrent SSE handlers paused before polling
+  left zero initial sessions checked out and a readiness read succeeded. The
+  ingestion test exercised the runner's SQL and renewal thread with a local
+  PostgreSQL connection and an expired, reclaimed token.
+- Live browser checks used a second pair of disposable databases, the native
+  API (`uvicorn app.main:app --no-proxy-headers`), both workers, Vite and Edge.
+  The conversational feature was on, the provider was `fake`, and the data
+  consisted of connector fixtures and PostgreSQL ad revenue rows. Coverage
+  included SQL, catalog, grants, account settings, skills, conversations,
+  reruns and chart drilldown. The SDK logged in against the same API, read
+  2,500 fixture rows via `COUNT(*)`, scanned one task per kind, checked the
+  newest task and previewed one rerun with zero changes.
+- From `backend/`, `uv run --frozen python -m app.openapi_export --output ../runtime/fix15/openapi-final.json`
+  produced the same 208,291 bytes as the tracked frontend schema. The
+  `canonical_67` generation and verification commands below with
+  `--output-dir runtime/fix15/demo` again reported 16 checks passed.
+
+**Coverage limits.** This run did not start the Docker full stack, MySQL,
+Doris, DataHub or Spark. It did not test external DataHub publishing, a live
+model or A09. The short multi-worker integration case ran with its default
+settings. No extended soak was run. Recompute affected historical analyses
+before using old totals or driver findings. Existing reports are immutable.
+
+## 2027-01-02 repository review
+
+Reviewed `c75629f` on Windows. The [original findings](todo.md#2027-01-02-repository-review)
+are separate from the existing regression results. The public guide and
+operational notes changed. Application behavior and configuration values did
+not change.
+
+From the repository root, with model calls disabled for the backend checks:
+
+```sh
+uv run --project backend --frozen python scripts/demo_generate.py --scenario canonical_67 --output-dir runtime/quickstart
+uv run --project backend --frozen python scripts/demo_verify.py --output-dir runtime/quickstart
+uv run --project backend --frozen pytest backend/tests/unit backend/tests/security backend/tests/contract -m "not integration" -q --basetemp=runtime/review-0102-static
+uv run --project backend --frozen pytest client/tests -q --basetemp=runtime/review-0102-client
+```
+
+- The generator wrote six ad rows, with totals 10,000 and 9,000. The verifier
+  reported **16 checks passed**, including target delta −670 and expected share
+  0.67. The share line checks the recorded expectation. The independent
+  `test_canonical_67_contributions` asserts the computed share directly.
+  `uv run --project backend --frozen pytest backend/tests/unit/test_analysis_kernel.py -k canonical_67 -q`
+  reported **3 passed, 13 deselected**, already included in the static suite.
+- Backend **691 passed** with two test-client deprecation warnings. Client
+  **65 passed, 1 skipped** (POSIX file mode on Windows). From `backend/`,
+  `uv run --frozen python -m app.openapi_export --output ../runtime/review-openapi-0102.json`
+  produced 208,291 bytes with the same SHA-256 as `frontend/openapi.json`.
+
+From `frontend/` with the existing locked dependencies:
+
+```sh
+npm run test:unit
+npm run typecheck
+npm run build
+npm run test:regression -- --reporter=dot --output=../runtime/review-0102-regression
+```
+
+- Frontend unit **17 passed**. Typecheck and build exited 0. Mocked Edge
+  regressions **86 passed**, exit 0. The test worker exited but the Vite
+  process stayed up during teardown. Stopping that test server allowed the
+  runner to exit. The console reported undefined data for `["metrics"]`.
+  The fresh-device stub in `frontend/tests/regression/settings.spec.ts`
+  returns a profile for every request, including the metrics endpoint.
+- The README recordings used the production frontend build with intercepted
+  API requests. The chart data came from the six generated rows processed
+  through the observer and chart builder. Both locales displayed 67%, 30%
+  and 3% and switched between bars and the table. This checks rendering only.
+  `ffprobe -count_frames` found 172 frames at 20 fps in each GIF (8.6 seconds).
+- In a temporary project using the template and synthetic passwords,
+  `docker compose -f compose.yaml --profile core config --format json`
+  resolved six services with no source DB port published. Adding
+  `-f compose.dev.yaml` exposed source/control ports 55433/55432 on loopback.
+  The app containers received the conversation flag via `env_file`. The full
+  profile added five services. A pre-copied template retained literal
+  `__GENERATED__` passwords. Direct setup replaced those markers.
+
+Local diagnostic probes used mocked I/O and synthetic values. They confirmed
+eight of the original findings before the fixes. They are excluded
+from regression totals. Examples included an execution callback after a
+failed claim commit and a truncated zero-change comparison reported as −50.
+
+**Not executed** — Docker Desktop's Linux engine pipe was absent. No live
+startup, PostgreSQL smoke, service matrix, live SDK or browser journey was
+run. No external model, A09 evaluation or load test was run.
+
 ## Environment under test
 
 - Docker Desktop 28.3.2 (WSL2 backend), Compose v2.38.2-desktop.1

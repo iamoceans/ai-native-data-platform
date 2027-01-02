@@ -55,7 +55,9 @@ test('saves profile and restores account preferences across reload and a fresh d
   // A new browser storage context receives the persisted server preference.
   const fresh = await browser.newContext({ locale: 'en-US' });
   const device = await fresh.newPage();
-  await fresh.route('**/api/v1/**', route => route.fulfill({ json: profiles.alice }));
+  await fresh.route('**/api/v1/**', route => route.fulfill({
+    json: route.request().url().endsWith('/auth/me') ? profiles.alice : { items: [] },
+  }));
   await device.goto('/settings');
   await expect(device.locator('html')).toHaveAttribute('lang', 'zh-CN');
   await expect(device.getByTestId('settings-timezone')).toHaveValue('Asia/Singapore');

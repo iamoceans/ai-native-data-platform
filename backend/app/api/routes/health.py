@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_db
+from app.api.deps import db_session
 from app.api.dto import HealthResponse
 from app.constants import QueryStatus
 from app.models.orm import QueryJob
@@ -22,7 +22,7 @@ def live() -> HealthResponse:
 
 
 @router.get("/health/ready", response_model=HealthResponse)
-def ready(session: Session = Depends(get_db)) -> HealthResponse:
+def ready(session: Session = db_session) -> HealthResponse:
     checks: dict[str, str] = {}
     session.execute(text("SELECT 1"))
     checks["control_db"] = "ok"

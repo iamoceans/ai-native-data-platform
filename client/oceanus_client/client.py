@@ -2,7 +2,8 @@
 
     from oceanus_client import OceanusClient
 
-    client = OceanusClient("http://127.0.0.1:8000").login("admin", "...")
+    client = OceanusClient("http://127.0.0.1:8000")
+    profile = client.login("admin", "...")
     for table in client.tables(q="revenue"):
         print(table.qualified_name)
     result = client.sql("select 1 as ok", datasource="pg_demo")

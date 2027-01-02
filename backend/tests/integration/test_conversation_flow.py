@@ -224,7 +224,7 @@ def test_partial_scope_asks_for_clarification_without_running_anything(conversat
 
     session_detail = client.get(f"/api/v1/sessions/{session_id}").json()
     assert session_detail["resolved_context"] == {}  # nothing was confirmed
-    # The clarification is a draft; the next turn completes the scope.
+    # A date-only response must reuse the draft metric without confirming it early.
     follow_up = _submit_turn(
         client, session_id, text="用九月的两天", key="clarify-2",
         scope={
@@ -232,7 +232,6 @@ def test_partial_scope_asks_for_clarification_without_running_anything(conversat
             "baseline_end": "2026-09-02",
             "current_start": "2026-09-02",
             "current_end": "2026-09-03",
-            "metric_key": "fixture_revenue",
         },
     )
     assert follow_up.status_code == 202, follow_up.text

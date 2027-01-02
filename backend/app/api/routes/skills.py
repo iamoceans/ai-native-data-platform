@@ -17,7 +17,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from sqlalchemy.orm import Session
 
-from app.api.deps import current_auth, get_db, get_settings_dep, get_trace_id, require_csrf
+from app.api.deps import current_auth, db_session, get_settings_dep, get_trace_id, require_csrf
 from app.api.dto import (
     SkillDetailResponse,
     SkillListResponse,
@@ -107,7 +107,7 @@ def _summary(session: Session, row, *, include_versions: bool = False) -> SkillS
 @router.get("/skills", response_model=SkillListResponse)
 def list_skills(
     auth: AuthContext = Depends(current_auth),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
     include_archived: bool = False,
 ) -> SkillListResponse:
     rows = skills_repo.list_visible(session, user_id=auth.user.id, include_archived=include_archived)
@@ -119,7 +119,7 @@ async def preview_skill(
     request: Request,
     file: UploadFile = File(...),
     auth: AuthContext = Depends(require_csrf),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
 ) -> SkillPreviewResponse:
     """Full validation with a bounded preview; nothing is stored (design 9)."""
@@ -148,7 +148,7 @@ async def create_skill(
     file: UploadFile = File(...),
     expected_hash: str | None = Form(default=None),
     auth: AuthContext = Depends(require_csrf),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
 ) -> SkillDetailResponse:
     _require_capability(auth)
@@ -187,7 +187,7 @@ async def create_version(
     file: UploadFile = File(...),
     expected_hash: str | None = Form(default=None),
     auth: AuthContext = Depends(require_csrf),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
 ) -> SkillVersionDetailResponse:
     _require_capability(auth)
@@ -223,7 +223,7 @@ async def create_version(
 def get_skill(
     skill_id: uuid.UUID,
     auth: AuthContext = Depends(current_auth),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> SkillDetailResponse:
     row = skills_repo.get_visible_skill(session, skill_id, auth.user.id)
     if row is None:
@@ -240,7 +240,7 @@ def get_version(
     skill_id: uuid.UUID,
     version_id: uuid.UUID,
     auth: AuthContext = Depends(current_auth),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> SkillVersionDetailResponse:
     row = skills_repo.get_visible_skill(session, skill_id, auth.user.id)
     if row is None:
@@ -259,7 +259,7 @@ def patch_skill(
     payload: SkillPatch,
     request: Request,
     auth: AuthContext = Depends(require_csrf),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> SkillDetailResponse:
     """Enable, disable or archive. Version content can never be rewritten."""
     _require_capability(auth)

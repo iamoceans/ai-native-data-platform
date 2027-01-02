@@ -28,9 +28,11 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -71,56 +73,127 @@ def connect():
 
 def claim_task(conn, worker_id: str):
     with conn.cursor() as cur:
+        # Match the reconciler's resource -> queue lock order.
         cur.execute(
             """
-            WITH claimed AS (
-              SELECT id FROM task_queue
-              WHERE kind = 'ingestion' AND state = 'READY' AND available_at <= now()
-              ORDER BY available_at, id
-              FOR UPDATE SKIP LOCKED
-              LIMIT 1
-            )
-            UPDATE task_queue
-               SET state = 'LEASED', worker_id = %s,
-                   lease_until = now() + (%s || ' seconds')::interval,
-                   attempt = attempt + 1, fencing_token = fencing_token + 1
-             FROM claimed
-             WHERE task_queue.id = claimed.id
-         RETURNING task_queue.resource_id, task_queue.fencing_token, task_queue.attempt
-            """,
-            (worker_id, LEASE_SECONDS),
+            SELECT t.id, t.datasource_id
+              FROM ingestion_tasks t JOIN task_queue q ON q.resource_id = t.id
+             WHERE q.kind = 'ingestion' AND q.state = 'READY' AND q.available_at <= now()
+               AND t.status = 'QUEUED'
+             ORDER BY q.available_at, q.id
+             LIMIT 1 FOR UPDATE OF t SKIP LOCKED
+            """
         )
         row = cur.fetchone()
         if row is None:
             conn.commit()
             return None
-        resource_id, fencing_token, attempt = row
+        task_id, datasource_id = row
         cur.execute(
             """
-            UPDATE ingestion_tasks
-               SET status = 'RUNNING', started_at = COALESCE(started_at, now())
-             WHERE id = %s AND status IN ('QUEUED', 'RUNNING')
+            UPDATE task_queue
+               SET state = 'LEASED', worker_id = %s,
+                   lease_until = clock_timestamp() + %s * interval '1 second',
+                   attempt = attempt + 1, fencing_token = fencing_token + 1
+             WHERE resource_id = %s AND kind = 'ingestion' AND state = 'READY'
+         RETURNING fencing_token, attempt
             """,
-            (resource_id,),
+            (worker_id, LEASE_SECONDS, task_id),
         )
-        if cur.rowcount == 0:
-            cur.execute(
-                "UPDATE task_queue SET state = 'FAILED' WHERE resource_id = %s AND kind = 'ingestion'",
-                (resource_id,),
-            )
-            conn.commit()
+        claimed = cur.fetchone()
+        if claimed is None:
+            conn.rollback()
             return None
+        cur.execute(
+            "UPDATE ingestion_tasks SET status = 'RUNNING', started_at = COALESCE(started_at, now()) WHERE id = %s",
+            (task_id,),
+        )
         conn.commit()
         return {
-            "task_id": str(resource_id),
-            "fencing_token": int(fencing_token),
-            "attempt": int(attempt),
+            "task_id": str(task_id), "datasource_id": str(datasource_id), "worker_id": worker_id,
+            "fencing_token": int(claimed[0]), "attempt": int(claimed[1]),
         }
 
 
-def finish_task(conn, task_id: str, *, status: str, summary: dict | None, error: dict | None) -> None:
+def renew_claim(conn, claim: dict) -> bool:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE task_queue SET lease_until = clock_timestamp() + %s * interval '1 second'
+             WHERE kind = 'ingestion' AND resource_id = %s AND state = 'LEASED'
+               AND worker_id = %s AND fencing_token = %s AND lease_until > clock_timestamp()
+            """,
+            (LEASE_SECONDS, claim["task_id"], claim["worker_id"], claim["fencing_token"]),
+        )
+        renewed = cur.rowcount == 1
+    conn.commit()
+    return renewed
+
+
+@contextmanager
+def keep_lease(claim: dict):
+    stop = threading.Event()
+
+    def heartbeat():
+        while not stop.wait(LEASE_SECONDS / 3):
+            try:
+                db = connect()
+                try:
+                    if not renew_claim(db, claim):
+                        return
+                finally:
+                    db.close()
+            except Exception as exc:
+                log("ingestion heartbeat failed", task_id=claim["task_id"], error=type(exc).__name__)
+
+    thread = threading.Thread(target=heartbeat, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(timeout=5)
+
+
+def finish_task(
+    conn, claim: dict, *, status: str, summary: dict | None, error: dict | None,
+    mapped: dict[str, str] | None = None,
+) -> bool:
+    if status not in (STATUS_SUCCEEDED, STATUS_FAILED):
+        raise ValueError("invalid ingestion terminal status")
+    task_id = claim["task_id"]
     queue_state = "DONE" if status == STATUS_SUCCEEDED else "FAILED"
     with conn.cursor() as cur:
+        cur.execute(
+            "SELECT id FROM ingestion_tasks WHERE id = %s AND status = 'RUNNING' FOR UPDATE",
+            (task_id,),
+        )
+        if cur.fetchone() is None:
+            conn.rollback()
+            return False
+        cur.execute(
+            """
+            UPDATE task_queue SET state = %s, lease_until = NULL
+             WHERE resource_id = %s AND kind = 'ingestion' AND state = 'LEASED'
+               AND worker_id = %s AND fencing_token = %s AND lease_until > clock_timestamp()
+            """,
+            (queue_state, task_id, claim["worker_id"], claim["fencing_token"]),
+        )
+        if cur.rowcount != 1:
+            conn.rollback()
+            return False
+        if status == STATUS_SUCCEEDED:
+            for qualifier, urn in (mapped or {}).items():
+                namespace, _, table = qualifier.partition(".")
+                cur.execute(
+                    """
+                    UPDATE datasets
+                       SET datahub_urn = %s, sync_status = 'SYNCED', last_synced_at = now()
+                     WHERE datasource_id = %s AND object_name = %s
+                       AND (schema_name = %s OR catalog_name = %s)
+                    """,
+                    (urn, claim["datasource_id"], table, namespace, namespace),
+                )
         cur.execute(
             """
             UPDATE ingestion_tasks
@@ -130,38 +203,8 @@ def finish_task(conn, task_id: str, *, status: str, summary: dict | None, error:
             (status, json.dumps(summary) if summary is not None else None,
              json.dumps(error) if error is not None else None, task_id),
         )
-        cur.execute(
-            "UPDATE task_queue SET state = %s, lease_until = NULL WHERE resource_id = %s AND kind = 'ingestion'",
-            (queue_state, task_id),
-        )
-        conn.commit()
-
-
-def update_dataset_urn(conn, *, datasource_id: str, qualifier: str, urn: str) -> int:
-    namespace, _, table = qualifier.partition(".")
-    with conn.cursor() as cur:
-        cur.execute(
-            """
-            UPDATE datasets
-               SET datahub_urn = %s, sync_status = 'SYNCED', last_synced_at = now()
-             WHERE datasource_id = %s
-               AND object_name = %s
-               AND (schema_name = %s OR catalog_name = %s)
-            """,
-            (urn, datasource_id, table, namespace, namespace),
-        )
-        updated = cur.rowcount
-        conn.commit()
-        return updated
-
-
-def mark_sync_status(conn, *, datasource_id: str, sync_status: str) -> None:
-    with conn.cursor() as cur:
-        cur.execute(
-            "UPDATE datasets SET sync_status = %s WHERE datasource_id = %s AND active",
-            (sync_status, datasource_id),
-        )
-        conn.commit()
+    conn.commit()
+    return True
 
 
 # --------------------------------------------------------------------------
@@ -365,8 +408,7 @@ def emit_semantic_properties(
 # --------------------------------------------------------------------------
 # task execution
 # --------------------------------------------------------------------------
-def run_task(conn, payload: dict, *, work_dir: Path, secrets_dir: Path, dry_run: bool) -> dict:
-    datasource_id = payload["datasource_id"]
+def run_task(conn, claim: dict, payload: dict, *, secrets_dir: Path, dry_run: bool) -> dict:
     # The shared work volume is written by the API (root in the backend image);
     # this runner only reads the payload and keeps its scratch files in the
     # system temporary directory it owns (in the ingestion image that is /tmp;
@@ -469,9 +511,9 @@ def run_task(conn, payload: dict, *, work_dir: Path, secrets_dir: Path, dry_run:
             missing.append(qualifier)
             continue
         mapped[qualifier] = urn
-        update_dataset_urn(conn, datasource_id=datasource_id, qualifier=qualifier, urn=urn)
 
-    properties_error = None
+    if not renew_claim(conn, claim):
+        raise RuntimeError("ingestion lease lost")
     entries = [
         {"urn": mapped[qualifier], "properties": json.loads(properties)}
         for qualifier, properties in (payload.get("custom_properties") or {}).items()
@@ -496,7 +538,7 @@ def run_task(conn, payload: dict, *, work_dir: Path, secrets_dir: Path, dry_run:
         # Assets were ingested but not observed yet: the sync is still a success
         # (mapping can catch up in the next run), reported explicitly.
         summary["warning"] = "some datasets were not discovered within the visibility window"
-    return {"status": STATUS_SUCCEEDED, "summary": summary, "error": None}
+    return {"status": STATUS_SUCCEEDED, "summary": summary, "error": None, "mapped": mapped}
 
 
 def process_once(*, work_dir: Path, secrets_dir: Path, worker_id: str, dry_run: bool) -> bool:
@@ -509,34 +551,27 @@ def process_once(*, work_dir: Path, secrets_dir: Path, worker_id: str, dry_run: 
         payload_path = work_dir / task_id / "payload.json"
         if not payload_path.is_file():
             finish_task(
-                conn,
-                task_id,
-                status=STATUS_FAILED,
-                summary=None,
+                conn, claim, status=STATUS_FAILED, summary=None,
                 error={"code": "PAYLOAD_MISSING", "message": "ingestion payload not found"},
             )
             return True
-        payload = json.loads(payload_path.read_text(encoding="utf-8"))
         try:
-            outcome = run_task(conn, payload, work_dir=work_dir, secrets_dir=secrets_dir, dry_run=dry_run)
-        except Exception as exc:  # noqa: BLE001 - the runner must never crash the loop
+            payload = json.loads(payload_path.read_text(encoding="utf-8"))
+            if payload["task_id"] != task_id or payload["datasource_id"] != claim["datasource_id"]:
+                raise ValueError("ingestion payload does not match claim")
+            with keep_lease(claim):
+                outcome = run_task(conn, claim, payload, secrets_dir=secrets_dir, dry_run=dry_run)
+        except Exception as exc:
+            conn.rollback()
             log("ingestion task crashed", task_id=task_id, error=str(exc)[:400])
-            finish_task(
-                conn,
-                task_id,
-                status=STATUS_FAILED,
-                summary=None,
-                error={"code": "INGESTION_CRASHED", "message": str(exc)[:400]},
-            )
-            return True
-        finish_task(
-            conn,
-            task_id,
-            status=outcome["status"],
-            summary=outcome["summary"],
-            error=outcome["error"],
-        )
-        log("task finalized", task_id=task_id, status=outcome["status"])
+            outcome = {
+                "status": STATUS_FAILED, "summary": None,
+                "error": {"code": "INGESTION_CRASHED", "message": str(exc)[:400]},
+            }
+        if finish_task(conn, claim, **outcome):
+            log("task finalized", task_id=task_id, status=outcome["status"])
+        else:
+            log("discarded stale ingestion", task_id=task_id)
         return True
     finally:
         conn.close()

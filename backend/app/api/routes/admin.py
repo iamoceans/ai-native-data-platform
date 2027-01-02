@@ -7,7 +7,7 @@ import uuid
 from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_db, get_settings_dep, get_trace_id, require_admin, require_csrf
+from app.api.deps import db_session, get_settings_dep, get_trace_id, require_admin, require_csrf
 from app.api.dto import (
     AuditEntry,
     AuditListResponse,
@@ -82,7 +82,7 @@ def _page(request: Request, settings: Settings, route: str, default: int = 20) -
 def list_users(
     request: Request,
     auth: AuthContext = Depends(require_admin),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
 ) -> UserListResponse:
     limit, offset, _ = _page(request, settings, USERS_ROUTE)
@@ -101,7 +101,7 @@ def create_user(
     payload: UserCreate,
     request: Request,
     auth: AuthContext = Depends(require_csrf),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
 ) -> UserResponse:
     if "admin.manage" not in auth.capabilities:
@@ -136,7 +136,7 @@ def update_user_roles(
     payload: UserRolesUpdate,
     request: Request,
     auth: AuthContext = Depends(require_csrf),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> UserResponse:
     if "admin.manage" not in auth.capabilities:
         raise ApiError(ErrorCode.FORBIDDEN, "administrator capability required")
@@ -186,7 +186,7 @@ def update_user_roles(
 @router.get("/roles", response_model=list[RoleResponse])
 def list_roles(
     auth: AuthContext = Depends(require_admin),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> list[RoleResponse]:
     return [RoleResponse(**role_to_response(role)) for role in users_repo.list_roles(session)]
 
@@ -196,7 +196,7 @@ def create_role(
     payload: RoleCreate,
     request: Request,
     auth: AuthContext = Depends(require_csrf),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> RoleResponse:
     if "admin.manage" not in auth.capabilities:
         raise ApiError(ErrorCode.FORBIDDEN, "administrator capability required")
@@ -224,7 +224,7 @@ def create_grant(
     payload: GrantCreate,
     request: Request,
     auth: AuthContext = Depends(require_csrf),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> GrantResponse:
     if "admin.manage" not in auth.capabilities:
         raise ApiError(ErrorCode.FORBIDDEN, "administrator capability required")
@@ -234,23 +234,7 @@ def create_grant(
     dataset = datasets_repo.get_dataset(session, payload.dataset_id)
     if dataset is None:
         raise ApiError(ErrorCode.VALIDATION_ERROR, "unknown dataset")
-    if payload.action == DatasetAction.QUERY:
-        existing_discover = datasets_repo.has_dataset_action(
-            session, [role.id], dataset.id, DatasetAction.DISCOVER
-        )
-        if not existing_discover and payload.action != DatasetAction.DISCOVER:
-            # spec 12.1: granting query requires discover to exist as well
-            datasets_repo.create_grant(
-                session,
-                role_id=role.id,
-                dataset_id=dataset.id,
-                action=DatasetAction.DISCOVER,
-                expires_at=payload.expires_at,
-                created_by=auth.user.id,
-            )
-    if datasets_repo.has_dataset_action(session, [role.id], dataset.id, payload.action):
-        raise ApiError(ErrorCode.CONFLICT, "this grant already exists")
-    grant = datasets_repo.create_grant(
+    grant = datasets_repo.grant_or_renew(
         session,
         role_id=payload.role_id,
         dataset_id=payload.dataset_id,
@@ -258,6 +242,8 @@ def create_grant(
         expires_at=payload.expires_at,
         created_by=auth.user.id,
     )
+    if grant is None:
+        raise ApiError(ErrorCode.CONFLICT, "this grant already exists")
     policy_repo.bump_revision(session)
     audit_repo.add_audit(
         session,
@@ -280,7 +266,7 @@ def create_grant(
 def list_grants(
     request: Request,
     auth: AuthContext = Depends(require_admin),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
 ) -> GrantListResponse:
     limit, offset, _ = _page(request, settings, GRANTS_ROUTE, default=100)
@@ -301,7 +287,7 @@ def delete_grant(
     grant_id: uuid.UUID,
     request: Request,
     auth: AuthContext = Depends(require_csrf),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> Response:
     if "admin.manage" not in auth.capabilities:
         raise ApiError(ErrorCode.FORBIDDEN, "administrator capability required")
@@ -349,7 +335,7 @@ def delete_grant(
 def list_audits(
     request: Request,
     auth: AuthContext = Depends(require_admin),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
 ) -> AuditListResponse:
     limit, offset, _ = _page(request, settings, AUDITS_ROUTE, default=50)
@@ -372,7 +358,7 @@ def catalog_refresh(
     payload: CatalogRefreshRequest,
     request: Request,
     auth: AuthContext = Depends(require_csrf),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
 ) -> CatalogRefreshResponse:
     if "admin.manage" not in auth.capabilities:
@@ -419,7 +405,7 @@ def catalog_refresh(
 
 
 # ---------------------------------------------------------------------------
-# Permission requests (mock approval state only; never writes permissions)
+# Permission request decisions serialize on the request row.
 # ---------------------------------------------------------------------------
 PERMISSION_REQUESTS_ROUTE = "GET /admin/permission-requests"
 
@@ -428,7 +414,7 @@ PERMISSION_REQUESTS_ROUTE = "GET /admin/permission-requests"
 def list_permission_requests(
     request: Request,
     auth: AuthContext = Depends(require_admin),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
 ) -> PermissionRequestListResponse:
     """The administrator's queue: what people asked for, and in which state.
@@ -463,7 +449,7 @@ def approve_permission_request(
     payload: PermissionRequestApprove,
     request: Request,
     auth: AuthContext = Depends(require_csrf),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> PermissionRequestResponse:
     """Approve a request by creating the real grant it asked for.
 
@@ -477,7 +463,7 @@ def approve_permission_request(
 
     if "admin.manage" not in auth.capabilities:
         raise ApiError(ErrorCode.FORBIDDEN, "administrator capability required")
-    row = session.get(PermissionRequest, request_id)
+    row = session.get(PermissionRequest, request_id, with_for_update=True, populate_existing=True)
     if row is None:
         raise ApiError(ErrorCode.NOT_FOUND, "permission request not found")
     if row.status == "APPROVED":
@@ -490,26 +476,11 @@ def approve_permission_request(
         raise ApiError(ErrorCode.VALIDATION_ERROR, "unknown dataset")
 
     action = DatasetAction(payload.action)
-    if action is DatasetAction.QUERY and not datasets_repo.has_dataset_action(
-        session, [role.id], dataset.id, DatasetAction.DISCOVER
-    ):
-        datasets_repo.create_grant(
-            session,
-            role_id=role.id,
-            dataset_id=dataset.id,
-            action=DatasetAction.DISCOVER,
-            expires_at=payload.expires_at,
-            created_by=auth.user.id,
-        )
-    if not datasets_repo.has_dataset_action(session, [role.id], dataset.id, action):
-        grant = datasets_repo.create_grant(
-            session,
-            role_id=role.id,
-            dataset_id=dataset.id,
-            action=action,
-            expires_at=payload.expires_at,
-            created_by=auth.user.id,
-        )
+    grant = datasets_repo.grant_or_renew(
+        session, role_id=role.id, dataset_id=dataset.id, action=action,
+        expires_at=payload.expires_at, created_by=auth.user.id,
+    )
+    if grant is not None:
         audit_repo.add_audit(
             session,
             actor_id=auth.user.id,
@@ -552,14 +523,14 @@ def reject_permission_request(
     payload: PermissionRequestReject,
     request: Request,
     auth: AuthContext = Depends(require_csrf),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> PermissionRequestResponse:
     """Decline a request. No grant is created and no revision is bumped."""
     from app.models.orm import PermissionRequest
 
     if "admin.manage" not in auth.capabilities:
         raise ApiError(ErrorCode.FORBIDDEN, "administrator capability required")
-    row = session.get(PermissionRequest, request_id)
+    row = session.get(PermissionRequest, request_id, with_for_update=True, populate_existing=True)
     if row is None:
         raise ApiError(ErrorCode.NOT_FOUND, "permission request not found")
     if row.status == "APPROVED":
@@ -584,15 +555,17 @@ def mock_approve_permission_request(
     request_id: uuid.UUID,
     request: Request,
     auth: AuthContext = Depends(require_csrf),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> PermissionRequestResponse:
     if "admin.manage" not in auth.capabilities:
         raise ApiError(ErrorCode.FORBIDDEN, "administrator capability required")
     from app.models.orm import PermissionRequest
 
-    row = session.get(PermissionRequest, request_id)
+    row = session.get(PermissionRequest, request_id, with_for_update=True, populate_existing=True)
     if row is None:
         raise ApiError(ErrorCode.NOT_FOUND, "permission request not found")
+    if row.status == "APPROVED":
+        raise ApiError(ErrorCode.CONFLICT, "this request was already approved")
     row.status = "MOCK_APPROVED"
     session.flush()
     audit_repo.add_audit(
@@ -610,12 +583,12 @@ def mock_approve_permission_request(
 
 # Team membership controls memory visibility, not dataset grants.
 @router.get("/teams", response_model=TeamListResponse)
-def list_teams(auth: AuthContext = Depends(require_admin), session: Session = Depends(get_db)) -> TeamListResponse:
+def list_teams(auth: AuthContext = Depends(require_admin), session: Session = db_session) -> TeamListResponse:
     return TeamListResponse(items=[TeamResponse(id=row.id, name=row.name) for row in teams_repo.list_teams(session)])
 
 @router.post("/teams", response_model=TeamResponse, status_code=201)
 def create_team(payload: TeamCreate, request: Request,
-                auth: AuthContext = Depends(require_csrf), session: Session = Depends(get_db)) -> TeamResponse:
+                auth: AuthContext = Depends(require_csrf), session: Session = db_session) -> TeamResponse:
     if "admin.manage" not in auth.capabilities:
         raise ApiError(ErrorCode.FORBIDDEN, "administrator capability required")
     row = teams_repo.create(session, payload.name)
@@ -627,7 +600,7 @@ def create_team(payload: TeamCreate, request: Request,
 
 @router.put("/users/{user_id}/team", response_model=UserResponse)
 def assign_team(user_id: uuid.UUID, payload: UserTeamUpdate, request: Request,
-                auth: AuthContext = Depends(require_csrf), session: Session = Depends(get_db)) -> UserResponse:
+                auth: AuthContext = Depends(require_csrf), session: Session = db_session) -> UserResponse:
     if "admin.manage" not in auth.capabilities:
         raise ApiError(ErrorCode.FORBIDDEN, "administrator capability required")
     result = teams_repo.assign(session, user_id, payload.team_id)

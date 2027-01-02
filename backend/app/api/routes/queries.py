@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
-from app.api.deps import current_auth, get_db, get_settings_dep, get_trace_id, require_csrf
+from app.api.deps import current_auth, db_session, get_settings_dep, get_trace_id, require_csrf
 from app.api.dto import (
     QueryDetail,
     QueryListResponse,
@@ -76,7 +76,7 @@ def submit_query(
     request: Request,
     response: Response,
     auth: AuthContext = Depends(require_csrf),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> QuerySubmitResponse:
@@ -104,7 +104,7 @@ def list_queries(
     status: str | None = Query(default=None),
     limit: int = Query(default=20, ge=1, le=100),
     auth: AuthContext = Depends(current_auth),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
 ) -> QueryListResponse:
     offset = (
@@ -129,7 +129,7 @@ def list_queries(
 def get_query(
     query_id: uuid.UUID,
     auth: AuthContext = Depends(current_auth),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> QueryDetail:
     job = load_own_query(session, auth, query_id)
     result = queries_repo.get_result(session, job.id)
@@ -142,7 +142,7 @@ def cancel_query(
     request: Request,
     response: Response,
     auth: AuthContext = Depends(require_csrf),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> QueryDetail:
     job = load_own_query(session, auth, query_id)
     # Capture event state only after locking/reloading the current database row.
@@ -180,7 +180,7 @@ def get_results(
     cursor: str | None = Query(default=None),
     limit: int = Query(default=RESULT_PAGE_DEFAULT, ge=1, le=RESULT_PAGE_MAX),
     auth: AuthContext = Depends(current_auth),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
 ) -> QueryResultResponse:
     job = load_own_query(session, auth, query_id)
@@ -247,7 +247,7 @@ def query_events(
     query_id: uuid.UUID,
     request: Request,
     auth: AuthContext = Depends(current_auth),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> StreamingResponse:
     load_own_query(session, auth, query_id)
     ensure_query_dataset_permission(session, auth, query_id)

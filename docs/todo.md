@@ -11,6 +11,63 @@ that were not executed are marked "not executed" and never counted as passed.
 
 Legend: `[x]` done and verified · `[~]` partially verified (see note) · `[ ]` not started.
 
+## 2027-01-02 repository review
+
+The 15 findings against `c75629f` are addressed. The original diagnostic
+probes reproduced eight of them. The other seven came from source inspection.
+[Verification and exceptions](acceptance.md#2027-01-02-review-fixes) distinguish
+PostgreSQL checks from external service acceptance.
+
+### Standards
+
+- [x] **Claim rollback.** The worker drops a claim on commit failure and
+  checks the committed queue and execution lease before source preparation.
+  Tested with a simulated rollback and an incorrect fencing token.
+- [x] **Publication.** A fresh transaction checks ownership after a failed
+  commit. Rollback removes orphan files. A lost acknowledgment preserves
+  readable results. Unverifiable attempts receive a deferred cleanup marker.
+- [x] **Ingestion.** The runner locks the task first, renews its lease on an
+  independent connection and fences local URN and terminal writes together.
+  The PostgreSQL test expires and reassigns work to the same worker ID and
+  rejects the stale token. External DataHub ingestion was not exercised.
+- [x] **Streaming lifetime.** Authentication and routes share a function-scoped
+  session. With five streams paused before polling, the pool had zero
+  connections checked out and the readiness endpoint returned 200.
+- [x] **Grant renewal.** Conditional upserts replace expired permissions.
+  Two concurrent direct grants and two concurrent approvals each produce
+  one success and one conflict. Both effective permissions are present.
+- [x] **Catalog cost.** One statement filters the active catalog by both
+  actions across roles. Tested statement count and split-role access.
+  Checks on the actual query dependencies remain in place.
+
+### Spec
+
+- [x] **Driver scope.** Both companion queries combine original filters and
+  group keys. The test compares each period against an independent Android
+  and country aggregate on real PostgreSQL.
+- [x] **Truncated totals.** Both row and byte truncation fail analysis before
+  report or artifact publication. Narrow the scope and rerun affected reports.
+- [x] **Clarifications.** The next turn inherits the draft without overwriting
+  confirmed context. A date-only reply completes a metric-only first turn.
+- [x] **Follow-up dimensions.** A dimensions-only patch replaces the previous
+  breakdown using the effective metric. Invalid choices request clarification.
+- [x] **One-shot completeness.** The client sends the three-state value and
+  compatible boolean. Browser tests cover unknown, incomplete and complete.
+- [x] **Relative dates.** The original timestamp survives cancellation and
+  retry. A test crosses the Sunday UTC / Monday Shanghai boundary. Calendar
+  tests include a leap day and a month of unequal length.
+
+### Additional checks
+
+- [x] **Budget overrides.** Direct, rerun and drilldown paths use deployment
+  limits. A one-query allowance rejects a two-query plan before submission.
+  Child analyses retain their smaller turn budgets.
+- [x] **Client windows.** Scan budgets apply to each kind including the last
+  partial page. Global ordering precedes the requested limit. The SDK dry-run
+  preview selected just the newest match without applying changes.
+- [x] **Fixture reseeding.** Emptying either PostgreSQL fixture and reseeding
+  leaves 2,500 metric rows and 100,000 heavy rows without duplication.
+
 ## Main audit remediation (2026-10-22)
 
 The supplied audit targets `94158c2`, the starting commit of this repair. All

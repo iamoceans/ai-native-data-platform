@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import (
     current_auth,
     get_client_ip,
-    get_db,
+    db_session,
     get_settings_dep,
     get_trace_id,
     require_csrf,
@@ -66,7 +66,7 @@ def login(
     payload: LoginRequest,
     request: Request,
     response: Response,
-    session: Session = Depends(get_db),
+    session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
 ) -> LoginResponse:
     client = get_client_ip(request)
@@ -167,7 +167,7 @@ def logout(
     request: Request,
     response: Response,
     auth: AuthContext = Depends(require_csrf),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
 ) -> Response:
     users_repo.revoke_session(session, auth.session)
@@ -195,7 +195,7 @@ def me(auth: AuthContext = Depends(current_auth)) -> ProfileResponse:
 @router.patch("/me", response_model=ProfileResponse)
 def update_me(
     payload: ProfileUpdate, request: Request,
-    auth: AuthContext = Depends(require_csrf), session: Session = Depends(get_db),
+    auth: AuthContext = Depends(require_csrf), session: Session = db_session,
 ) -> ProfileResponse:
     user = users_repo.get_user_for_update(session, auth.user.id)
     if user is None:
@@ -219,7 +219,7 @@ def update_me(
 @router.post("/password", status_code=204)
 def change_password(
     payload: PasswordChange, request: Request, response: Response,
-    auth: AuthContext = Depends(require_csrf), session: Session = Depends(get_db),
+    auth: AuthContext = Depends(require_csrf), session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
 ) -> Response:
     limiter = get_login_limiter(settings, session)

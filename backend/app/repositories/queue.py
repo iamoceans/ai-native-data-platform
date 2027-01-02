@@ -397,6 +397,26 @@ def _lease_is_mine(lease: ExecutionLease | None, claim: ClaimedTask) -> bool:
     )
 
 
+def owns_query_claim(session: Session, claim: ClaimedTask) -> bool:
+    """Confirm committed ownership without holding locks across source I/O."""
+    return session.execute(
+        select(ExecutionLease.query_id)
+        .join(TaskQueue, TaskQueue.resource_id == ExecutionLease.query_id)
+        .where(
+            TaskQueue.kind == "query",
+            TaskQueue.id == claim.queue_id,
+            TaskQueue.state == QueueState.LEASED,
+            TaskQueue.worker_id == claim.worker_id,
+            TaskQueue.fencing_token == claim.fencing_token,
+            ExecutionLease.query_id == claim.query_id,
+            ExecutionLease.worker_id == claim.worker_id,
+            ExecutionLease.fencing_token == claim.fencing_token,
+            ExecutionLease.state == LeaseState.ACTIVE,
+            ExecutionLease.lease_until > func.now(),
+        )
+    ).first() is not None
+
+
 def publish_success(
     session: Session,
     claim: ClaimedTask,

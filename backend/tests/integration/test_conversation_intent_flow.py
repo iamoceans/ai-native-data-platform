@@ -149,6 +149,55 @@ def test_c03_inheritance_and_set_clear_through_the_model_patch(env):
     assert analysis["context"]["filters"] == {}
 
 
+def test_dimensions_only_follow_up_uses_inherited_metric_and_clarifies_invalid_choices(env):
+    from app.agent.conversation import context
+    from app.repositories import analyses
+
+    sid = _session(env)
+    with session_scope() as db:
+        row = analyses.get_session_for_update(db, uuid.UUID(sid))
+        analyses.update_session_scope(db, row, resolved_context=context.merge_scope_patch({}, SCOPE))
+    env.scripted.append({"intent": "analyze", "scope_patch": {"dimensions": ["platform"]}})
+    turn = _turn(env, sid, "改按平台拆", "dimension-only")
+    settled = _settle(env, sid, turn.json()["id"])
+    assert settled["status"] == "COMPLETED"
+    assert settled["context_after"]["dimensions"] == ["platform"]
+    env.scripted.append({"intent": "analyze", "scope_patch": {"dimensions": ["nonexistent"]}})
+    next_turn = _turn(env, sid, "换一个维度", "dimension-invalid")
+    settled = _settle(env, sid, next_turn.json()["id"])
+    assert settled["status"] == "WAITING_INPUT" and settled["analysis_id"] is None
+
+
+def test_relative_dates_use_original_local_receipt_date_even_on_retry(env):
+    from datetime import datetime, timezone
+    from sqlalchemy import select
+    from app.models.orm import AgentMessage, MetricDefinition
+
+    sid = _session(env)
+    first = _turn(env, sid, "上周的收入", "arrival", scope_patch={"metric_key": "fixture_revenue"})
+    tid = first.json()["id"]
+    with session_scope() as db:
+        metric = db.scalar(select(MetricDefinition).where(MetricDefinition.metric_key == "fixture_revenue"))
+        metric.definition = {**metric.definition, "timezone": "Asia/Shanghai"}
+        turn = conversation_repo.get_turn(db, uuid.UUID(tid))
+        message = db.get(AgentMessage, turn.user_message_id)
+        # Monday in Shanghai, Sunday in UTC.
+        message.created_at = datetime(2026, 9, 13, 16, 1, tzinfo=timezone.utc)
+    path = f"/api/v1/sessions/{sid}/turns/{tid}"
+    assert env.post(path + "/cancel").status_code == 200
+    retried = env.post(path + "/retry", headers={"Idempotency-Key": "arrival-retry"})
+    assert retried.status_code == 202
+    env.scripted.append({"intent": "analyze", "scope_patch": {
+        "relative_period": "last_week", "comparison": "previous_period",
+    }})
+    settled = _settle(env, sid, retried.json()["id"])
+    assert settled["status"] == "COMPLETED", settled
+    scope = settled["context_after"]
+    assert [scope[k] for k in ("baseline_start", "baseline_end", "current_start", "current_end")] == [
+        "2026-08-31", "2026-09-07", "2026-09-07", "2026-09-14",
+    ]
+
+
 def test_c04_relative_period_is_frozen_before_the_analysis_runs(env):
     client = env
     session_id = _session(client)

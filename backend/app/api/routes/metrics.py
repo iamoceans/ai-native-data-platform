@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.deps import current_auth, get_db
+from app.api.deps import current_auth, db_session
 from app.api.dto import MetricListResponse, MetricSummary
 from app.auth.sessions import AuthContext
 from app.models.orm import MetricDefinition
@@ -18,7 +18,7 @@ router = APIRouter(tags=["metrics"])
 def list_metrics(
     request: Request,
     _auth: AuthContext = Depends(current_auth),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> MetricListResponse:
     query = request.query_params.get("q")
     statement = select(MetricDefinition).where(MetricDefinition.active.is_(True))

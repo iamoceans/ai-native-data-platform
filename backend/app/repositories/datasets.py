@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import and_, func, or_, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.ids import utcnow
@@ -94,6 +95,27 @@ def list_datasets_for_datasource(session: Session, datasource_id: uuid.UUID) -> 
             select(Dataset).where(Dataset.datasource_id == datasource_id).order_by(Dataset.object_name)
         ).scalars()
     )
+
+
+def queryable_datasets(session: Session, datasource_id: uuid.UUID, role_ids: list[uuid.UUID]) -> list[Dataset]:
+    """Both actions are required, possibly from different roles."""
+    if not role_ids:
+        return []
+    allowed = (
+        select(Permission.dataset_id)
+        .where(
+            Permission.role_id.in_(role_ids),
+            Permission.action.in_(("query", "discover")),
+            or_(Permission.expires_at.is_(None), Permission.expires_at > utcnow()),
+        )
+        .group_by(Permission.dataset_id)
+        .having(func.count(Permission.action.distinct()) == 2)
+    )
+    return list(session.scalars(
+        select(Dataset).where(
+            Dataset.datasource_id == datasource_id, Dataset.active.is_(True), Dataset.id.in_(allowed)
+        ).order_by(Dataset.object_name)
+    ))
 
 
 def upsert_dataset(
@@ -224,7 +246,7 @@ def has_dataset_action(
     return row is not None
 
 
-def create_grant(
+def grant_or_renew(
     session: Session,
     *,
     role_id: uuid.UUID,
@@ -232,18 +254,22 @@ def create_grant(
     action: str,
     expires_at: datetime | None,
     created_by: uuid.UUID,
-) -> Permission:
-    row = Permission(
-        id=uuid.uuid4(),
-        role_id=role_id,
-        dataset_id=dataset_id,
-        action=action,
-        expires_at=expires_at,
-        created_by=created_by,
-    )
-    session.add(row)
-    session.flush()
-    return row
+) -> Permission | None:
+    """Return the new grant, or None when the requested action is already active."""
+    actions = ("discover", "query") if action == "query" else (action,)
+    for required in actions:
+        stmt = insert(Permission).values(
+            id=uuid.uuid4(), role_id=role_id, dataset_id=dataset_id, action=required,
+            expires_at=expires_at, created_by=created_by,
+        )
+        # A renewal gets a fresh ID so an old revoke cannot remove a new grant.
+        stmt = stmt.on_conflict_do_update(
+            constraint="permissions_key",
+            set_={key: stmt.excluded[key] for key in ("id", "expires_at", "created_by")},
+            where=Permission.expires_at <= utcnow(),
+        )
+        grant = session.execute(stmt.returning(Permission)).scalar_one_or_none()
+    return grant
 
 
 def get_grant(session: Session, grant_id: uuid.UUID) -> Permission | None:

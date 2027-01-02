@@ -575,6 +575,10 @@ def _observe(session, *, task, descriptors: list[dict], jobs: dict) -> None:
         result = session.execute(
             select(QueryResult).where(QueryResult.query_id == job.id)
         ).scalar_one()
+        if result.truncated:
+            raise AnalysisExecutionError(
+                f"query {job.id} was truncated at its row or byte limit; narrow the analysis scope"
+            )
         payload = store.read_json(result.storage_key)
         value = _scalar_from_result(
             payload,
@@ -802,6 +806,7 @@ def _attempt_repairs(session, *, task, settings: Settings, jobs: dict, failed: l
     state = dict(task.state or {})
     repairs = list(state.get("repairs") or [])
     applied_repairs = [item for item in repairs if item.get("applied")]
+    max_repairs = int((task.budget or {}).get("max_sql_repairs", settings.agent_max_sql_repairs))
     context = dict(task.context or {})
     _, definition = _metric_definition(session, str(state["metric_key"]))
     schema_cache: dict[str, set[str] | None] = {}
@@ -822,7 +827,7 @@ def _attempt_repairs(session, *, task, settings: Settings, jobs: dict, failed: l
             group_by=list(descriptor.get("group_by") or []),
             schema_columns=columns if columns is not None else set(descriptor.get("group_by") or []),
             repairs_used=len(applied_repairs),
-            max_repairs=settings.agent_max_sql_repairs,
+            max_repairs=max_repairs,
         )
         if not decision.possible:
             repairs.append(
@@ -840,7 +845,12 @@ def _attempt_repairs(session, *, task, settings: Settings, jobs: dict, failed: l
         )
     repaired = False
     for dimension, affected in sorted(missing.items()):
-        if len(applied_repairs) >= settings.agent_max_sql_repairs:
+        if len(applied_repairs) >= max_repairs:
+            break
+        consumed = task.budget or {}
+        queries_left = int(consumed.get("max_queries", settings.agent_max_queries)) - int(consumed.get("queries", 0))
+        tools_left = int(consumed.get("max_tool_calls", settings.agent_max_tool_calls)) - int(consumed.get("tool_calls", 0))
+        if len(affected) > min(queries_left, tools_left):
             break
         dimensions = [item for item in list(state.get("dimensions") or []) if item != dimension]
         auth = _auth(session, task)
@@ -1001,12 +1011,13 @@ def _extend_with_driver_step(session, *, task, settings: Settings) -> bool:
     _, impressions_definition = _metric_definition(session, declaration.impressions_metric)
     auth = _auth(session, task)
     try:
-        filters = {
-            dimension: value
-            for dimension, value in zip(
-                observation["target"]["dimensions"], observation["target"]["key"], strict=True
-            )
-        }
+        filters = dict((task.context or {}).get("filters") or {})
+        for dimension, value in zip(
+            observation["target"]["dimensions"], observation["target"]["key"], strict=True
+        ):
+            if dimension in filters and filters[dimension] != value:
+                raise AnalysisExecutionError("driver group conflicts with the analysis filters")
+            filters[dimension] = value
         compiled = _compile_period(
             impressions_definition,
             context=dict(task.context or {}),

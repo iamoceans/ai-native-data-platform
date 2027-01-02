@@ -13,7 +13,7 @@ import logging
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.constants import QueryStatus, QueueState
+from app.constants import QueryStatus, QueueState, TERMINAL_QUERY_STATUSES
 from app.repositories import events as events_repo
 from app.repositories import queries as queries_repo
 from app.repositories import queue as queue_repo
@@ -58,6 +58,7 @@ def expire_queued(session: Session, settings: Settings) -> list[str]:
 
 def cleanup_ttl(session: Session, settings: Settings, store: ResultStore) -> dict:
     from datetime import timedelta
+    from itertools import islice
 
     from app.ids import utcnow
     from app.models.orm import QueryResult
@@ -66,6 +67,17 @@ def cleanup_ttl(session: Session, settings: Settings, store: ResultStore) -> dic
     from app.repositories import users as users_repo
 
     summary: dict[str, int] = {}
+    # Only inspect files explicitly marked by a failed commit check. Never
+    # sweep ordinary unpublished files while another worker is writing them.
+    for query_id, result_id, marker in sorted(islice(store.pending_cleanup(), 100)):
+        job = queries_repo.get_query_for_update(session, query_id)
+        if job is not None and job.status not in TERMINAL_QUERY_STATUSES:
+            continue
+        if session.get(QueryResult, result_id) is None:
+            store.delete(str(result_id))
+            if store.path_for(str(result_id)).exists():
+                continue
+        marker.unlink(missing_ok=True)
     expired = (
         session.query(QueryResult)
         .filter(QueryResult.expires_at < utcnow())

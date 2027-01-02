@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy.orm import Session
 
 from app.agent.budget import AnalysisBudget
-from app.api.deps import current_auth, get_db, get_settings_dep, get_trace_id, require_csrf
+from app.api.deps import current_auth, db_session, get_settings_dep, get_trace_id, require_csrf
 from app.api.dto import ChartDrilldownRequest, ChartDrilldownResponse
 from app.api.session_activity import ensure_session_idle
 from app.auth.sessions import AuthContext
@@ -50,7 +50,7 @@ def get_chart(
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=200, ge=1, le=1000),
     auth: AuthContext = Depends(current_auth),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> dict:
     content, _task = _chart_for(session, auth, chart_id)
     return build_bounded_view(content, offset=offset, limit=limit)
@@ -63,7 +63,7 @@ def drilldown(
     request: Request,
     response: Response,
     auth: AuthContext = Depends(require_csrf),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
 ) -> ChartDrilldownResponse:
     if "analysis.create" not in auth.capabilities:
@@ -109,7 +109,7 @@ def drilldown(
         question=question,
         context=child_context,
         parent_id=parent.id,
-        budget=AnalysisBudget.start().as_dict(),
+        budget=AnalysisBudget.from_settings(settings).as_dict(),
         policy_revision=policy_repo.get_revision(session),
     )
     analyses_repo.add_message(

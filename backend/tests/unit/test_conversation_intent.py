@@ -81,6 +81,21 @@ def test_clear_and_filters_survive_validation():
     assert reasons == []
 
 
+@pytest.mark.parametrize(("period", "start", "end", "prior"), [
+    ("yesterday", "2024-02-29", "2024-03-01", "2024-02-28"),
+    ("today", "2024-03-01", "2024-03-02", "2024-02-29"),
+    ("last_week", "2024-02-19", "2024-02-26", "2024-02-12"),
+    ("last_month", "2024-02-01", "2024-03-01", "2024-01-01"),
+])
+def test_calendar_periods_use_the_metric_local_date(period, start, end, prior):
+    item = decision(intent="analyze", scope_patch={
+        "relative_period": period, "comparison": "previous_period",
+    })
+    resolve_relative_periods(item, now=date(2024, 3, 1))
+    assert (item.scope_patch.current_start, item.scope_patch.current_end) == (start, end)
+    assert (item.scope_patch.baseline_start, item.scope_patch.baseline_end) == (prior, start)
+
+
 def test_relative_period_is_frozen_to_absolute_dates():
     item = decision(
         intent="analyze",

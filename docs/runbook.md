@@ -1,45 +1,131 @@
 # Runbook
 
-Commands are given for both entry points:
-
-- WSL2 / Linux: `make <target>`
-- Windows PowerShell: `.\scripts\dev.ps1 <target>`
-
-The Makefile and the PowerShell shim call the same scripts; exit codes are
-preserved.
+Use `make <target>` on Linux or WSL2. On Windows use `.\scripts\dev.ps1 <target>`
+for the core commands below. The PowerShell dispatcher implements a subset of the
+[Makefile](../Makefile). For example, `up-full`, `llm-check` and `eval-agent` are
+Make targets only. Direct Docker and `uv` commands below can run in either shell
+unless marked otherwise.
 
 ## 1. From a blank environment
 
-```bash
-cp .env.example .env          # or: make setup-secrets (generates random passwords)
-make setup-secrets            # writes .env + infra/local-secrets/source-postgres.json
-make doctor                   # host report; fix reported problems (Docker, ports, secrets)
-make up-core                  # builds images and starts control/source PG + API + workers + UI
-make migrate                  # apply control-DB migrations (idempotent)
-make bootstrap                # roles, capacities, admin user (prints a generated password once)
+Follow the [core startup commands](../README.md#run-locally) from the repository
+root. Run `setup-secrets` on a fresh checkout before creating `.env`. It fills
+missing keys and preserves existing values, including literal `__GENERATED__`
+placeholders in a copied template. Keep credentials out of version control.
+Review the `doctor` report even on exit code 0. Its default mode is advisory.
+
+Core starts the API, UI, query worker, agent worker and two PostgreSQL services.
+The source initialization script provisions the reader role. It creates no
+example tables. After migration and bootstrap, check
+[readiness](http://127.0.0.1:8000/api/v1/health/ready) for `control_db: ok`.
+
+### First PostgreSQL query
+
+**Use a fresh, isolated demo installation.** The commands below write two
+synthetic tables to the source database. The smoke script registers or updates
+`source-postgres`, refreshes `public` and gives the `viewer`, `analyst` and
+`admin` roles discover and query access to **every dataset returned by that
+refresh**. For existing or shared data, use [manual grants](#23-registering-a-datasource-and-granting-access-by-hand).
+
+1. Publish just the source database on loopback for the host-side seeder.
+   The base Compose file keeps database ports private. From the repository root
+   run each command only after the preceding one succeeds.
+
+   ```sh
+   docker compose -f compose.yaml -f compose.dev.yaml --profile core up -d --wait source-postgres
+   uv run --project backend --frozen python scripts/seed_sources.py --engine postgres
+   ```
+
+   On empty tables the seed creates 2,500 rows in `fixture_metrics` and
+   100,000 in `fixture_heavy`. Seeding each table independently preserves
+   existing nonempty tables. Check any unexpected counts before continuing.
+
+2. Supply the bootstrap password at the prompt. The host calls the API on
+   loopback. The API and worker reach the source over the Compose network.
+
+   **PowerShell**
+
+   ```powershell
+   $env:AIND_SMOKE_IN_CLUSTER = '1'
+   $env:AIND_SMOKE_PASSWORD = [System.Net.NetworkCredential]::new('', (Read-Host 'Admin password' -AsSecureString)).Password
+   try {
+       uv run --project backend --frozen python scripts/smoke_core.py --demo --sql "SELECT country, COUNT(*) AS n FROM fixture_metrics GROUP BY country ORDER BY country"
+   } finally {
+       Remove-Item Env:AIND_SMOKE_PASSWORD, Env:AIND_SMOKE_IN_CLUSTER
+   }
+   ```
+
+   **Bash**
+
+   ```bash
+   (
+     read -rsp 'Admin password: ' AIND_SMOKE_PASSWORD && echo || exit 1
+     export AIND_SMOKE_PASSWORD AIND_SMOKE_IN_CLUSTER=1
+     uv run --project backend --frozen python scripts/smoke_core.py --demo \
+       --sql "SELECT country, COUNT(*) AS n FROM fixture_metrics GROUP BY country ORDER BY country"
+   )
+   ```
+
+3. Check for `smoke-core: all checks passed`. In the [SQL workspace](http://127.0.0.1:3000/sql),
+   select `source-postgres` and run the same query. The expected rows are
+   `DE 1667` and `US 833`. These counts follow from the generator in
+   [seed_sources.py](../scripts/seed_sources.py). To restore the private source port after
+   seeding, run `docker compose -f compose.yaml --profile core up -d --wait source-postgres`
+   while no queries are running.
+
+### Full profile and demo data
+
+Start with a migrated, bootstrapped installation. Run `make doctor-full` or
+`.\scripts\dev.ps1 doctor-full` for the stricter resource check before bringing
+up the full stack. Start [DataHub separately](#21-datahub-stack-and-metadata-pipeline-m3m4)
+and wait for GMS. Set `AIND_DATAHUB_ENABLED=1` in `.env`. The host-side loaders
+need the ports from `compose.dev.yaml`. That override also relaxes the API login
+rate limit for local tests.
+
+```sh
+docker compose -f compose.yaml -f compose.dev.yaml --profile full up -d --build
+uv run --project backend --frozen python scripts/demo_generate.py --scenario ecpm_drop
+uv run --project backend --frozen python scripts/demo_verify.py --run-dir runtime/demo/ecpm_drop-small-seed42-asof2026-09-13
+uv run --project backend --frozen python scripts/demo_load.py --run-dir runtime/demo/ecpm_drop-small-seed42-asof2026-09-13
 ```
 
-Then open <http://127.0.0.1:3000>, sign in, and use the SQL workspace. To see a
-fully populated example including a registered datasource, catalog refresh, role
-grants and one real query:
+Wait for the engines and Doris initialization before loading. The loader
+requires empty demo tables. `make seed-sources` also populates MySQL and Doris
+with older connector fixtures, which conflict with this load. The
+[recovery section](#4-recovery) documents the destructive reset separately.
+Register the sources and grant access before requesting metadata sync.
+Keep `ground_truth.json` out of agent and metadata inputs.
 
-```bash
-AIND_SMOKE_IN_CLUSTER=1 AIND_SMOKE_PASSWORD=<admin password> \
-  uv run --project backend --frozen python scripts/smoke_core.py --demo \
-  --sql "SELECT country, COUNT(*) AS rows, SUM(revenue_usd) AS revenue FROM fixture_metrics GROUP BY country ORDER BY country"
+### Optional model access
+
+For deterministic runs set `AIND_LLM_PROVIDER=fake` in `.env` before starting
+services. The generated template selects `openai-compatible` with a placeholder
+key. The app records a fallback warning until it finds a usable credential.
+Keep the placeholder for offline use.
+
+To enable an external provider, set `AIND_LLM_PROVIDER=openai-compatible`,
+`AIND_LLM_BASE_URL` and `AIND_LLM_MODEL` explicitly. Replace the placeholder
+line in `infra/local-secrets/llm_api_key` with the key. Keep this file private.
+An `AIND_LLM_API_KEY` process secret, if injected into the container, takes
+precedence. The default `json_object` mode validates structured output locally.
+Use `json_schema` only with a compatible endpoint.
+
+The first command contacts the configured provider for its model list.
+The second requests a structured completion and **can incur charges**. Set
+`AIND_LLM_MODEL` to the desired ID and replace `VERIFIED_MODEL_ID` with the same
+ID before running it.
+
+```sh
+docker compose run --rm --no-deps backend python -m app.cli llm-check --list-models
+docker compose run --rm --no-deps backend python -m app.cli llm-check --expect-model VERIFIED_MODEL_ID
 ```
 
-The M4 demo dataset replaces the M1/M2 fixture seed for real work:
-
-```bash
-AIND_DATAHUB_ENABLED=1 make up-full     # core + MySQL + Doris (start the DataHub stack first)
-make demo-generate                       # SEED=42 AS_OF=2026-09-13 SCALE=small SCENARIO=ecpm_drop
-make demo-load                           # Stream Load into Doris + config tables + derived table
-make demo-verify                         # offline checks against the generated ground truth
-make seed-sources                        # no longer required; legacy M2 fixtures only
-```
-
-Then register the three sources and ingest metadata (see section 2.1).
+The exact check compares the response ID with the expected one. Listing models
+or passing a host diagnostic does not test the running worker. Recreate the app
+services with the same profile and Compose files after configuration changes.
+For core, rerun `up-core`. The separate `make eval-agent` harness loads scenarios
+and can submit multiple requests. Reserve it for a disposable full stack with an
+explicit model budget.
 
 ## 2. Everyday operations
 
@@ -53,9 +139,9 @@ Then register the three sources and ingest metadata (see section 2.1).
 | Re-run bootstrap (idempotent) | `make bootstrap` |
 | Export OpenAPI / regenerate frontend types | `make api-spec types` |
 | Health | `curl http://127.0.0.1:8000/health/live`, `curl http://127.0.0.1:8000/api/v1/health/ready` |
-| Regenerate the demo dataset | `make demo-generate` then `make demo-load --reset-demo` (or `make reset-demo CONFIRM=demo`) |
+| Regenerate the demo dataset | [Generate and verify](#full-profile-and-demo-data) before loading. See [recovery](#4-recovery) for destructive resets. |
 | Publish declared demo lineage | `make demo-lineage` (runs the DataHub SDK inside the ingestion image) |
-| Publish the builtin skills | `docker compose run --rm --no-deps backend python -m app.cli load-skills` (idempotent; `bootstrap` also reports them) |
+| Publish the builtin skills | `docker compose run --rm --no-deps backend python -m app.cli load-skills` after the first bootstrap |
 
 Data is kept in named volumes (`control_pgdata`, `source_pgdata`, `results`,
 `ingestion_work`, `source_mysqldata`, `doris_*`, `datahub_*`). `make down` never
@@ -63,8 +149,9 @@ deletes them.
 
 ### 2.1 DataHub stack and metadata pipeline (M3/M4)
 
-Windows PowerShell needs `HOME` pointing at the user profile for the pinned
-quickstart file to resolve its environment:
+Use a separate Compose project for the pinned DataHub stack. In Bash run
+`docker compose --project-name datahub --env-file .env -f infra/datahub/compose.pinned.yaml -f infra/datahub/compose.ainative.yaml --profile quickstart up -d`.
+In Windows PowerShell set `HOME` for the pinned file as follows.
 
 ```powershell
 $env:HOME=$env:USERPROFILE
@@ -73,10 +160,11 @@ docker compose --project-name datahub --env-file .env `
   --profile quickstart up -d
 ```
 
-Then, with `AIND_DATAHUB_ENABLED=1` set for the business stack:
+After [starting the business stack and loading data](#full-profile-and-demo-data),
+register and grant the sources. Supply the admin password via
+`AIND_SMOKE_PASSWORD` for the following commands and clear it afterwards.
 
 ```powershell
-# register sources (idempotent), refresh catalogs, grant roles, queue ingestions
 uv run --project backend --frozen python scripts/metadata_sync.py
 uv run --project backend --frozen python scripts/verify_metadata.py
 ```
@@ -87,7 +175,8 @@ Facts to remember:
   13306 / 19200 / 19092; the quickstart runs with GMS authentication disabled
   (`scripts/datahub_token.py --check` documents this).
 - The ingestion container mounts the same control DB and secret files as the
-  backend; `make metadata-sync` only queues work.
+  backend; `make metadata-sync` submits jobs for enabled registered sources and polls
+  their status.
 - Verify the platform sees real lineage: `GET /datasets/{id}/lineage` should
   return `available` for `demo.ads_revenue_by_country` (view -> table, label
   `extracted`) and for `demo.revenue_daily_total` (declared demo pipeline).
@@ -95,25 +184,24 @@ Facts to remember:
 ### 2.2 The conversational Ask module
 
 The conversation workspace (sessions, turns, skills) is gated by
-`AIND_CONVERSATIONAL_ASK_ENABLED` (default **off**; the local `.env` sets it to
-1 for acceptance). With it off, `POST /sessions/{id}/turns` answers 503
+`AIND_CONVERSATIONAL_ASK_ENABLED` (default **off**). To enable it, add
+`AIND_CONVERSATIONAL_ASK_ENABLED=1` to `.env` and recreate the app containers
+using the same profile and Compose files. With it off, `POST /sessions/{id}/turns` answers 503
 `CONVERSATIONAL_DISABLED` and the Ask screen falls back to the one-shot
-analysis form - no data is written, so flipping the flag is the whole rollback
-for this module (its migrations are additive; there is no lossless down
-migration).
+analysis form. Supply the metric and both half-open date ranges. Switching the
+flag off preserves previously stored conversations.
 
 Operating notes:
 
 - Builtin skills live in `metadata/skills/` and are published by
-  `python -m app.cli load-skills` (also reported by `bootstrap`). Builtins are
-  read-only: they cannot be disabled, archived or shadowed by an upload with the
-  same slug. The `/skills` screen lists builtins and your own uploads.
-- An uploaded skill is private to its owner and must be **bound to a session**
-  (skill config `version_ids`) before a turn can select it; selecting an unbound
-  version fails that turn with `SKILL_INVALID` instead of silently loading
-  something else. Session mode is `off` / `manual` / `auto`; auto mode's
-  candidate pool is the maintained builtins (plus bound uploads) filtered by the
-  skill's declared metrics.
+  `docker compose run --rm --no-deps backend python -m app.cli load-skills`.
+  Run this after the first bootstrap. Bootstrap only syncs skills when the
+  administrator already exists at the start of the command. Builtins are
+  read-only. The `/skills` screen lists builtins and your own uploads.
+- Uploaded skills are private. In `manual` mode the owner can choose an
+  enabled version for one turn. Save the selection to pin the version to
+  the session. In `auto` mode the candidate pool includes pinned personal
+  versions and builtins. Use `off` to disable skill loading.
 - A turn's budget (UTC deadline, tokens, model calls) is persisted; the analysis
   it creates runs on the remainder. If a worker dies mid-turn, the reconciler
   requeues the stale claim and the turn resumes without re-running the analysis.
@@ -122,8 +210,8 @@ Operating notes:
 
 ### 2.3 Registering a datasource and granting access by hand
 
-`scripts/metadata_sync.py` does this idempotently for the demo sources; the
-manual path (spec sections 11 and 12) is, as an administrator:
+As an administrator, complete these steps before running
+`scripts/metadata_sync.py`. The sync script expects registered sources.
 
 1. put the source credentials in `infra/local-secrets/<name>.json`
    (`{"username": ..., "password": ...}`) - the file is mounted read-only and a
@@ -131,28 +219,52 @@ manual path (spec sections 11 and 12) is, as an administrator:
 2. `POST /api/v1/datasources` with
    `{name, kind: "postgres", connection_config, secret_ref}`;
 3. `POST /api/v1/datasources/{id}/test` -> expect `HEALTHY`;
-4. `POST /api/v1/admin/datasources/{id}/catalog-refresh` with `{"schemas": ["public"]}`
+4. `POST /api/v1/admin/datasources/{id}/catalog-refresh` with all schemas to
+   keep active, for example `{"schemas": ["public", "demo"]}`
    (base tables with sensitive-looking columns are skipped, views require explicit
    confirmation);
 5. `POST /api/v1/admin/grants` for the roles that should see the data.
 
-`scripts/smoke_core.py --demo` automates all of the above and runs one real query.
+`scripts/smoke_core.py --demo` refreshes one schema and grants demo access.
+On multi-schema sources a partial refresh can deactivate tables outside the
+requested schema. Use the manual path with the full list on those sources.
 
 ## 3. Running the test suites
 
 Unit / security / contract tests need no services:
 
 ```bash
-uv run --project backend --frozen pytest tests/unit tests/security tests/contract -q
+uv run --project backend --frozen pytest backend/tests/unit backend/tests/security backend/tests/contract -m "not integration" -q
+uv run --project backend --frozen pytest client/tests -q
 ```
 
-Integration tests need the control and source PostgreSQL reachable from the host.
-**Stop the compose workers first** so the host-side test worker owns the queue:
+For the frontend, use Node.js `^20.19.0 || >=22.12.0` per the
+[Vite lock entry](../frontend/package-lock.json) and run these commands
+in `frontend/`. Mocked tests start their own Vite server
+on loopback port 3018. They use installed Edge on Windows or a Playwright
+Chromium installation (`npx playwright install chromium`).
+
+```sh
+npm ci
+npm run test:unit
+npm run typecheck
+npm run build
+npm run test:regression
+```
+
+**Use dedicated disposable databases for all database integration and load
+tests.** The fixtures truncate control tables and can reseed source tables.
+The default targets use connection details from the local environment, which
+can point at your working installation. Run one batch at a time per control
+database. Stop both workers in the disposable stack before testing, and
+restart them even if pytest fails.
 
 ```bash
-docker compose stop query-worker agent-worker
-make test-integration        # starts DBs with loopback ports, runs tests/integration + tests/contract
-docker compose start query-worker agent-worker
+(
+  docker compose --profile core stop query-worker agent-worker || exit 1
+  trap 'docker compose --profile core start query-worker agent-worker' EXIT
+  make test-integration
+)
 ```
 
 `make test-core` runs all three suites in order.
@@ -166,8 +278,13 @@ pass silently — the recorded numbers are in `docs/acceptance.md`.
 Browser E2E (Playwright) needs the full core stack plus admin credentials:
 
 ```powershell
-$env:E2E_BASE_URL="http://127.0.0.1:3000"; $env:E2E_ADMIN_PASSWORD="dev-admin-password-123"
-cd frontend; npx playwright test
+$env:E2E_BASE_URL = 'http://127.0.0.1:3000'
+$env:E2E_ADMIN_PASSWORD = [System.Net.NetworkCredential]::new('', (Read-Host 'Admin password' -AsSecureString)).Password
+Push-Location frontend
+try { npx.cmd playwright test } finally {
+    Pop-Location
+    Remove-Item Env:E2E_ADMIN_PASSWORD, Env:E2E_BASE_URL
+}
 ```
 
 ## 4. Recovery
@@ -191,9 +308,9 @@ cd frontend; npx playwright test
   run `make network-up` (or `docker network create datahub-net`). The network is
   shared with the DataHub stack in M3.
 - Port already in use: `scripts/doctor.py` lists the ports it checks. The dev
-  override publishes control DB on 55430 and source DB on 55433 because 55432 was
-  occupied on the reference host; change `CONTROL_DB_PORT`/`SOURCE_DB_PORT` in
-  `.env` if needed.
+  override reads `CONTROL_DB_PORT` and `SOURCE_DB_PORT` from `.env`. The
+  template sets 55432 and 55433 respectively. Older installations may use
+  55430 for the control DB. The preflight checks fixed ports.
 - Login fails after running integration tests on a shared DB: the test suite
   truncates the control DB. Re-run `make bootstrap` to recreate roles/users and the
   capacity rows.
@@ -213,7 +330,10 @@ cd frontend; npx playwright test
 
 ## Blank-volume start (A18, verified 2026-09-23)
 
-The business stack reproduces from nothing with the documented commands:
+**Historical acceptance only.** This sequence deletes volumes, replaces demo
+rows and runs model evaluations. Use the [current startup guide](#1-from-a-blank-environment)
+for a new installation. The commands below assume a disposable stack and
+`AIND_SMOKE_PASSWORD` set in the environment.
 
 ```bash
 docker compose -f compose.yaml --profile full down -v --remove-orphans
@@ -221,7 +341,7 @@ docker compose -f compose.yaml -f compose.dev.yaml --profile full up -d --build
 docker compose -f compose.yaml run --rm --no-deps backend alembic upgrade head
 docker compose -f compose.yaml run --rm --no-deps backend python -m app.cli bootstrap
 make seed-sources          # PostgreSQL fixtures + MySQL (incl. m2_heavy) + Doris demo tables
-AIND_SMOKE_IN_CLUSTER=1 make smoke-core ARGS="--demo"   # or scripts/smoke_core.py --demo
+AIND_SMOKE_IN_CLUSTER=1 uv run --project backend --frozen python scripts/smoke_core.py --demo
 make demo-generate && make reset-demo CONFIRM=demo && make demo-verify
 make verify-a12 && make verify-a15 && make eval-agent
 ```
@@ -234,12 +354,12 @@ reset. The DataHub stack is a separate compose project and is not part of this r
 
 ```bash
 # Git Bash on Windows: MSYS_NO_PATHCONV=1 for every command with a container path
-export HOME=/c/Users/<you>            # the pinned compose file mounts $HOME/.datahub and $HOME/.aws
+export HOME="$USERPROFILE"            # Git Bash on Windows
 docker compose --project-name datahub --env-file .env   -f infra/datahub/compose.pinned.yaml -f infra/datahub/compose.ainative.yaml   --profile quickstart up -d
 AIND_DATAHUB_ENABLED=1 docker compose --profile full up -d backend query-worker agent-worker ingestion
 make metadata-sync                    # three-source ingestion + URN mapping
 uv run --project backend --frozen python scripts/verify_metadata.py   # context/lineage/metrics
-make demo-lineage DEMO_RUN=<run>      # declared lineage via the DataHub SDK
+make demo-lineage DEMO_RUN=ecpm_drop-small-seed42-asof2026-09-13
 ```
 
 After `make demo-lineage`, give the DataHub search index a few minutes before

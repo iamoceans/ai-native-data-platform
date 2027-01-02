@@ -54,6 +54,34 @@ def analysis(client):
     return uuid.UUID(response.json()["analysis_id"]), claim
 
 
+def test_single_query_budget_refuses_two_period_plan_before_submission(platform, monkeypatch):
+    monkeypatch.setattr(get_settings(), "agent_max_queries", 1)
+    aid, claim = analysis(platform)
+    runner.run_claim(get_session_factory(), claim=claim, settings=get_settings())
+    detail = platform.get(f"/api/v1/analyses/{aid}").json()
+    assert detail["status"] == "FAILED"
+    assert "budget allows 1" in detail["state"]["last_error"]["message"]
+    assert not platform.get("/api/v1/queries").json()["items"]
+
+
+@pytest.mark.parametrize("limit", ["default_max_rows", "hard_max_bytes"])
+def test_truncated_analysis_fails_before_publishing_claims(platform, monkeypatch, limit):
+    from tests.helpers import run_pending_analyses
+
+    monkeypatch.setattr(get_settings(), limit, 1)
+    sid = platform.post("/api/v1/sessions", json={"title": "limits"}).json()["id"]
+    response = platform.post("/api/v1/analyses", json={
+        "session_id": sid, "question": "compare", "context": {**SCOPE, "filters": {}, "data_complete": True},
+    })
+    assert response.status_code == 202
+    run_pending_analyses()
+    aid = response.json()["analysis_id"]
+    detail = platform.get(f"/api/v1/analyses/{aid}").json()
+    assert detail["status"] == "FAILED" and detail["final_report"] is None
+    assert "truncated" in detail["state"]["last_error"]["message"]
+    assert not platform.get(f"/api/v1/analyses/{aid}/evidence").json()["calculations"]
+
+
 @pytest.mark.parametrize("raises", [False, True])
 def test_cancel_during_model_call_is_responsive_and_late_replies_are_discarded(platform, monkeypatch, raises):
     aid, claim = analysis(platform)

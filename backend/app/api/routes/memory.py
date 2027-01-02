@@ -12,7 +12,7 @@ import uuid
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
-from app.api.deps import current_auth, get_db, get_trace_id, require_csrf
+from app.api.deps import current_auth, db_session, get_trace_id, require_csrf
 from app.api.dto import MemoryItem, MemoryListResponse
 from app.auth.sessions import AuthContext
 from app.constants import ErrorCode
@@ -42,7 +42,7 @@ def list_memory(
     status: str | None = None,
     limit: int = 50,
     _auth: AuthContext = Depends(current_auth),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> MemoryListResponse:
     if status is not None and status not in {"proposed", "confirmed", "rejected"}:
         raise ApiError(ErrorCode.VALIDATION_ERROR, "status must be proposed, confirmed or rejected")
@@ -92,7 +92,7 @@ def confirm_memory(
     memory_id: uuid.UUID,
     request: Request,
     auth: AuthContext = Depends(require_csrf),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> MemoryItem:
     _require_curator(auth)
     return _curate(session, auth, memory_id, status="confirmed", trace_id=get_trace_id(request))
@@ -103,7 +103,7 @@ def reject_memory(
     memory_id: uuid.UUID,
     request: Request,
     auth: AuthContext = Depends(require_csrf),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> MemoryItem:
     _require_curator(auth)
     return _curate(session, auth, memory_id, status="rejected", trace_id=get_trace_id(request))

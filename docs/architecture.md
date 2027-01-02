@@ -96,12 +96,20 @@ Key rules enforced by the code:
 - The worker re-checks permissions and re-validates the exact SQL it is about to
   execute (schema/permission drift fails the job with `SCHEMA_CHANGED` or
   `PERMISSION_DENIED` instead of running stale SQL).
-- Results are published atomically: files first (temp -> fsync -> rename), then the
-  database transaction that writes `query_results`, the terminal status, the audit
-  record and the event.
-- All worker claim/publish paths use the same lock order and the same transaction;
-  capacity is enforced with row locks (global -> datasource -> user), not in-process
-  semaphores.
+- The worker publishes files first (temp -> fsync -> rename). One database
+  transaction then writes `query_results`, the terminal status, audit and event.
+  If commit acknowledgment is lost, a fresh transaction waits on the job lock
+  and checks result ownership. A confirmed rollback permits file cleanup.
+  If verification is unavailable, a marker under `.pending/` defers cleanup
+  until reconciliation checks terminal state and result ID.
+- Query capacity uses row locks in global -> datasource -> user order. Claim
+  and publication are separate transactions. The worker dispatches only after
+  commit and verifies queue and active lease ownership before preparation.
+- Authentication and routes share a function-scoped database session. It
+  closes before the HTTP response starts. Streams poll in short transactions.
+- Grants and approvals use a conditional upsert. Renewed permissions receive
+  fresh IDs, and active grants retain their expiration. Approval locks the
+  request before changing its status.
 
 ## Repository layout (implemented parts)
 
@@ -127,10 +135,8 @@ backend/
     agent/conversation/  session scope merge, intent decision, skill loading,
                        turn budget, explanation, turn orchestrator
     skills/            SKILL.md/ZIP parsing, strict front matter, versions
-    models/orm.py      control schema (31 tables: the spec 8 list + business_memory
-                       + conversation_turns + skills/skill_versions)
-  migrations/          Alembic (baseline 4f36847b8351 + permission state + business
-                       memory + conversation turns + skills)
+    models/orm.py      control schema (33 tables including teams and auth_rate_limits)
+  migrations/          Alembic (baseline 4f36847b8351 through f6a12c83d095)
   tests/               unit, security, contract, integration, fixtures/datahub
 frontend/              React SPA + generated OpenAPI types + Playwright journeys
 client/                dependency-free Python client + CLI over the public API
@@ -165,8 +171,8 @@ counters from `/health/ready`.
 2. The gateway parses the SQL with SQLGlot: exactly one statement, SELECT/UNION
    only, node denylist (writes/DDL/session/locking/`INTO`), function allowlist,
    join policy, subquery depth and relation budget.
-3. Before resolving names, the gateway filters active datasets to those with
-   both current `query` and `discover` grants. Hidden/unknown names get one
+3. Before resolving names, one SQL statement filters active datasets for
+   both current `query` and `discover` grants across roles. Hidden/unknown names get one
    generic refusal. Table references are resolved through SQLGlot scope analysis (CTEs are not
    physical tables), rewritten to fully qualified registered names, then `qualify`
    expands `*` and validates every column against the latest schema snapshot.
@@ -253,6 +259,14 @@ with `scripts/capture_datahub_fixtures.py`).
 
 ## Deterministic analysis kernel (M4)
 
+**Input limits.** A truncated query fails analysis before the observer can
+publish totals, claims or charts. The SQL job itself can still succeed with
+a truncation warning. Driver queries preserve the original filters and add
+the selected group keys for both periods. A conflicting or unsupported filter
+skips the optional driver step. Direct submissions, reruns and drilldowns
+initialize budgets from deployment settings. Conversation children retain
+their remaining allowances. Query and tool caps also apply to SQL repairs.
+
 - `demo/` generates the synthetic dataset (spec 26): deterministic per
   (seed, as_of, days, scale, scenario, generator version), Decimal arithmetic,
   CSV + Parquet, manifest/schema/pipeline-lineage and an evaluation-only
@@ -276,8 +290,7 @@ with `scripts/capture_datahub_fixtures.py`).
   the query descriptor persists that alias. The observer uses period-total
   queries where present, otherwise the primary grouped aggregates, to record
   per-period/per-source counts with query IDs. These are row-presence evidence
-  (a sum over returned groups can be a lower bound when results are truncated),
-  not an assertion that every day is loaded. No extra query or query budget is
+  only. Full coverage of every day requires separate evidence. No extra query or query budget is
   needed. If any required source has zero rows in either period, the comparison
   and missing period values are NULL, contribution/driver extension is skipped,
   and synthesis emits PARTIAL with dated limitations, no numeric claims,
@@ -364,10 +377,15 @@ Ask is a persistent conversation, not a form: `app/agent/conversation/` and the
   (metric, baseline/current windows, dimensions, filters and a three-state
   completeness value) with a `context_version`. Each turn's model call may
   propose a scope patch (`set` and `clear`); the server merges it (explicit UI
-  values beat model values, which beat inheritance), freezes relative dates at
-  receive time and writes the result back only when the turn completes. A patch
-  whose required fields are still missing becomes a `clarify` reply instead of an
-  analysis, and the missing fields persist as a draft for the next turn.
+  values beat model values, which beat inheritance). A clarification stores
+  a merged draft in `pending_clarification`. The next turn starts from this
+  snapshot, leaving confirmed scope intact until successful completion.
+  A dimensions-only patch uses the effective metric. Invalid or excessive
+  dimensions trigger clarification unless the user overrides them in the UI.
+  Retries preserve the original message timestamp. Each metric in the intent
+  prompt carries its timezone and local receipt date. The server resolves
+  today, yesterday, last week (Monday start) and last month into half-open
+  windows when the model selects those relative periods.
   The UI stores only user field overrides over the latest confirmed scope;
   untouched fields follow asynchronous updates. Filters retain their raw input
   until validation rather than being parsed on every keystroke.
@@ -525,8 +543,12 @@ Chinese/English interface entry.
 
 Query resource locking is job -> queue -> lease for claim, publication and
 reconciliation; capacity locks retain global -> datasource -> user ordering.
-Analysis/turn/ingestion claims lock the resource before its queue and skip locked
-resources. Analysis planning now reserves its model budget and a bounded lease
+Analysis and turn claims lock the resource before its queue and skip locked
+resources. Ingestion locks the task before its queue and renews its lease
+every third of the lease interval using a separate connection. It checks
+ownership, token and lease expiry before publishing local URNs, task status
+and queue completion in one transaction. External DataHub writes remain
+outside that transaction. Analysis planning reserves its model budget and a bounded lease
 in a short transaction, closes the session for the network call, then locks task
 and queue again to validate owner, fencing token, lease, checkpoint and terminal
 state before applying. Lost calls retain their reservation; replacement calls

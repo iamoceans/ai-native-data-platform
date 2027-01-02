@@ -7,7 +7,7 @@ import uuid
 from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy.orm import Session
 
-from app.api.deps import current_auth, get_db, get_settings_dep, get_trace_id, require_csrf
+from app.api.deps import current_auth, db_session, get_settings_dep, get_trace_id, require_csrf
 from app.api.dto import (
     PermissionRequestListResponse,
     PermissionRequestCreate,
@@ -36,7 +36,7 @@ SAVED_ROUTE = "GET /saved-queries"
 def list_saved_queries(
     request: Request,
     auth: AuthContext = Depends(current_auth),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
 ) -> SavedQueryListResponse:
     cursor = request.query_params.get("cursor")
@@ -74,7 +74,7 @@ def create_saved_query(
     payload: SavedQueryCreate,
     request: Request,
     auth: AuthContext = Depends(require_csrf),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> SavedQueryResponse:
     datasource = datasources_repo.get_datasource(session, payload.datasource_id)
     if datasource is None or not datasource.enabled:
@@ -105,7 +105,7 @@ def create_saved_query(
 def delete_saved_query(
     saved_query_id: uuid.UUID,
     auth: AuthContext = Depends(require_csrf),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> Response:
     row = session.get(SavedQuery, saved_query_id)
     if row is None or row.user_id != auth.user.id:
@@ -121,7 +121,7 @@ MY_REQUESTS_ROUTE = "GET /permission-requests"
 def list_my_permission_requests(
     request: Request,
     auth: AuthContext = Depends(current_auth),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
 ) -> PermissionRequestListResponse:
     """A requester's own requests and their states (spec 24).
@@ -165,7 +165,7 @@ def create_permission_request(
     payload: PermissionRequestCreate,
     request: Request,
     auth: AuthContext = Depends(require_csrf),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> PermissionRequestResponse:
     dataset = datasets_repo.get_dataset(session, payload.dataset_id)
     if dataset is None or not dataset.active:

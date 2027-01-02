@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.agent.budget import AnalysisBudget
 from app.agent.state import AnalysisStatus, TERMINAL_ANALYSIS_STATUSES
-from app.api.deps import current_auth, get_db, get_settings_dep, get_trace_id, require_csrf
+from app.api.deps import current_auth, db_session, get_settings_dep, get_trace_id, require_csrf
 from app.api.dto import (
     AnalysisCreate,
     AnalysisDetail,
@@ -100,7 +100,7 @@ def create_analysis(
     request: Request,
     response: Response,
     auth: AuthContext = Depends(require_csrf),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> AnalysisSubmitResponse:
@@ -131,7 +131,7 @@ def create_analysis(
             response.headers["Idempotency-Replayed"] = "true"
             return AnalysisSubmitResponse(analysis_id=task.id, status=task.status)
     ensure_session_idle(session, payload.session_id)
-    budget = AnalysisBudget.start().as_dict()
+    budget = AnalysisBudget.from_settings(settings).as_dict()
     task = analyses_repo.create_analysis(
         session,
         session_id=payload.session_id,
@@ -183,7 +183,7 @@ def create_analysis(
 @router.get("/analyses", response_model=AnalysisListResponse)
 def list_analyses(
     auth: AuthContext = Depends(current_auth),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
     cursor: str | None = Query(default=None),
     status: str | None = Query(default=None),
@@ -207,7 +207,7 @@ def list_analyses(
 def get_analysis(
     analysis_id: uuid.UUID,
     auth: AuthContext = Depends(current_auth),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> AnalysisDetail:
     return _detail(session, _own_analysis(session, auth, analysis_id), auth)
 
@@ -223,7 +223,7 @@ def _ensure_evidence_permission(session: Session, auth: AuthContext, analysis_id
 def get_report(
     analysis_id: uuid.UUID,
     auth: AuthContext = Depends(current_auth),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> dict:
     task = _own_analysis(session, auth, analysis_id)
     _ensure_evidence_permission(session, auth, analysis_id)
@@ -237,7 +237,7 @@ def get_evidence(
     analysis_id: uuid.UUID,
     claim_id: str | None = Query(default=None),
     auth: AuthContext = Depends(current_auth),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> dict:
     task = _own_analysis(session, auth, analysis_id)
     _ensure_evidence_permission(session, auth, analysis_id)
@@ -270,7 +270,7 @@ def get_evidence(
 def get_analysis_memory(
     analysis_id: uuid.UUID,
     auth: AuthContext = Depends(current_auth),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> AnalysisMemoryResponse:
     """Which learned statements this analysis read, and which ones it produced.
 
@@ -306,7 +306,7 @@ def get_analysis_memory(
 def cancel_analysis(
     analysis_id: uuid.UUID,
     auth: AuthContext = Depends(require_csrf),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> AnalysisDetail:
     task = _own_analysis(session, auth, analysis_id)
     if analyses_repo.cancel_task(session, task):
@@ -325,7 +325,7 @@ def analysis_events(
     analysis_id: uuid.UUID,
     request: Request,
     auth: AuthContext = Depends(current_auth),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> StreamingResponse:
     _own_analysis(session, auth, analysis_id)
     supplied = request.headers.get("Last-Event-ID") or request.query_params.get("last_event_id")
@@ -382,7 +382,7 @@ def analysis_events(
 @router.post("/analyses/{analysis_id}/rerun", response_model=AnalysisSubmitResponse, status_code=202)
 def rerun_analysis(
     analysis_id: uuid.UUID, request: Request, response: Response,
-    auth: AuthContext = Depends(require_csrf), session: Session = Depends(get_db),
+    auth: AuthContext = Depends(require_csrf), session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
     idempotency_key: str = Header(min_length=1, max_length=128, alias="Idempotency-Key"),
 ) -> AnalysisSubmitResponse:

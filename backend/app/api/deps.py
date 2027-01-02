@@ -32,6 +32,10 @@ def get_db() -> Iterator[Session]:
         session.close()
 
 
+# Share one transaction for auth and the route, releasing it before SSE starts.
+db_session = Depends(get_db, scope="function")
+
+
 def get_settings_dep() -> Settings:
     return get_settings()
 
@@ -56,7 +60,7 @@ def _read_cookie(request: Request, settings: Settings) -> str | None:
 
 def current_auth(
     request: Request,
-    session: Session = Depends(get_db),
+    session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
 ) -> AuthContext:
     token = _read_cookie(request, settings)

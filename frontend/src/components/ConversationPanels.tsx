@@ -99,6 +99,10 @@ export function SessionList({
   );
 }
 
+function completenessState(value: unknown): ScopeDraft["dataCompleteState"] {
+  return value === "complete" || value === "incomplete" ? value : "unknown";
+}
+
 export interface ScopeDraft {
   metricKey: string;
   baselineStart: string;
@@ -108,7 +112,7 @@ export interface ScopeDraft {
   dimensions: string[];
   filters: Record<string, string>;
   filterText: string;
-  dataCompleteState: string;
+  dataCompleteState: "unknown" | "complete" | "incomplete";
 }
 
 /** The scope panel: prefilled from the confirmed scope, submitted as a patch. */
@@ -283,7 +287,7 @@ export function ScopePanel({
               data-testid="scope-completeness"
               value={draft.dataCompleteState}
               onChange={(event) =>
-                onChange({ ...draft, dataCompleteState: event.target.value })
+                onChange({ ...draft, dataCompleteState: completenessState(event.target.value) })
               }
             >
               <option value="unknown">{t("未知")}</option>
@@ -515,6 +519,6 @@ export function draftFromContext(context: Record<string, unknown>): ScopeDraft {
     )
       .map(([key, value]) => `${key}=${value}`)
       .join(","),
-    dataCompleteState: String(context.data_complete_state ?? "unknown"),
+    dataCompleteState: completenessState(context.data_complete_state),
   };
 }

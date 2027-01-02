@@ -282,6 +282,23 @@ class ClientTestCase(unittest.TestCase):
         self.assertNotIn("legacy_scope_field", context)
         self.assertEqual(context["current_start"], "2026-11-05")
 
+    def test_small_scan_and_mixed_window_respect_global_order(self) -> None:
+        now = utcnow()
+        self.fake.analyses["latest"] = self.fake._analysis(
+            "latest", "EXECUTING", now, session_id="s-2"
+        )
+        scan = self.client.tasks.scan_detail(scan=1)
+        self.assertEqual(scan.scanned, 2)
+        self.assertTrue(scan.truncated)
+        self.assertEqual([task.kind for task in scan.tasks], ["analysis", "query"])
+        report = self.client.tasks.modify_window(
+            now - timedelta(days=1), now, action="cancel", limit=1, dry_run=True
+        )
+        self.assertEqual([item.task.id for item in report.items], ["latest"])
+        self.assertTrue(report.limit_reached)
+        self.assertFalse(report.truncated)
+        self.assertEqual(report.items[0].outcome, "planned")
+
     def test_modify_limit_is_a_deliberate_cap(self) -> None:
         outcome = self.client.tasks.scan_detail(
             since=utcnow() - timedelta(days=1), until=utcnow(), limit=1

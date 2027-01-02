@@ -71,6 +71,35 @@ def _submit_and_finish(admin_client, datasource_id) -> str:
     return query_id
 
 
+def test_five_open_streams_release_initial_sessions_before_polling(admin_client, source, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from app.api.routes import queries
+    from app.db import get_engine
+
+    query_id = _submit_and_finish(admin_client, source.datasource_id)
+    ready = threading.Barrier(6, timeout=12)
+    release = threading.Event()
+
+    def pause_poll(*args):
+        ready.wait()
+        assert release.wait(12)
+        return False
+
+    monkeypatch.setattr(queries, "_still_authorized", pause_poll)
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        responses = [
+            pool.submit(admin_client.get, f"/api/v1/queries/{query_id}/events") for _ in range(5)
+        ]
+        try:
+            ready.wait()
+            assert get_engine().pool.checkedout() == 0
+            assert admin_client.get("/api/v1/health/ready").status_code == 200
+        finally:
+            release.set()
+        for response in responses:
+            assert "stream.closed" in response.result().text
+
+
 def test_sse_replays_events_by_last_event_id(admin_client, source):
     query_id = _submit_and_finish(admin_client, source.datasource_id)
     events: list[dict] = []

@@ -7,7 +7,7 @@ import uuid
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
-from app.api.deps import current_auth, get_db, get_settings_dep
+from app.api.deps import current_auth, db_session, get_settings_dep
 from app.api.dto import (
     DatasetContext,
     DatasetFacets,
@@ -35,7 +35,7 @@ ROUTE_KEY = "GET /datasets"
 def search_datasets(
     request: Request,
     auth: AuthContext = Depends(current_auth),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
 ) -> DatasetListResponse:
     cursor = request.query_params.get("cursor")
@@ -83,7 +83,7 @@ def search_datasets(
 @router.get("/datasets/facets", response_model=DatasetFacets)
 def get_dataset_facets(
     auth: AuthContext = Depends(current_auth),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
 ) -> DatasetFacets:
     """Filter options (datasource, schema, business domain) with counts."""
@@ -108,7 +108,7 @@ def _load_dataset(session: Session, auth: AuthContext, dataset_id: uuid.UUID):
 def get_dataset(
     dataset_id: uuid.UUID,
     auth: AuthContext = Depends(current_auth),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
 ) -> DatasetContext:
     dataset = _load_dataset(session, auth, dataset_id)
@@ -130,7 +130,7 @@ def get_dataset(
 def get_dataset_schema(
     dataset_id: uuid.UUID,
     auth: AuthContext = Depends(current_auth),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
 ) -> DatasetSchemaResponse:
     dataset = _load_dataset(session, auth, dataset_id)
@@ -155,7 +155,7 @@ def get_dataset_lineage(
     dataset_id: uuid.UUID,
     request: Request,
     auth: AuthContext = Depends(current_auth),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
 ) -> LineageResponse:
     dataset = _load_dataset(session, auth, dataset_id)

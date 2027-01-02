@@ -120,14 +120,17 @@ class TasksAPI:
         collected: List[Task] = []
         scanned = 0
         truncated = False
-        limit_reached = False
-
         for current in kinds:
             path = "/queries" if current == "query" else "/analyses"
             cursor: Optional[str] = None
             kind_scanned = 0
+            kind_start = len(collected)
             while True:
-                params: Dict[str, Any] = {"limit": 100}
+                page_size = min(100, budget - kind_scanned)
+                if limit_value is not None:
+                    # One extra match distinguishes a deliberate cap from an exact fit.
+                    page_size = min(page_size, limit_value + 1 - (len(collected) - kind_start))
+                params: Dict[str, Any] = {"limit": page_size}
                 if status:
                     params["status"] = status
                 if cursor:
@@ -135,7 +138,7 @@ class TasksAPI:
                 page = self._client.get(path, params) or {}
                 items = page.get("items") or []
                 stop_kind = False
-                for item in items:
+                for item in items[:page_size]:
                     task = (
                         Task.from_query(item) if current == "query" else Task.from_analysis(item)
                     )
@@ -148,29 +151,24 @@ class TasksAPI:
                         break
                     if until_at is not None and task.created_at > until_at:
                         continue
-                    if limit_value is not None and len(collected) >= limit_value:
-                        # The caller asked for this cap; the window is not "partial",
-                        # it is deliberately bounded.
-                        limit_reached = True
+                    collected.append(task)
+                    if limit_value is not None and len(collected) - kind_start > limit_value:
                         stop_kind = True
                         break
-                    collected.append(task)
                 if stop_kind:
                     break
                 cursor = page.get("next_cursor")
-                if not cursor:
+                if not cursor and len(items) <= page_size:
                     break
-                if kind_scanned >= budget:
+                if kind_scanned >= budget or not cursor or not items:
                     # Each kind gets its own budget; otherwise one kind would starve
                     # the other and a batch would silently cover half the window.
                     truncated = True
                     break
-            if limit_reached:
-                break
-
         collected.sort(key=lambda task: task.created_at, reverse=True)
+        limit_reached = limit_value is not None and len(collected) > limit_value
         return ScanResult(
-            tasks=collected,
+            tasks=collected[:limit_value],
             scanned=scanned,
             truncated=truncated,
             limit_reached=limit_reached,

@@ -322,7 +322,8 @@ CREATE TABLE IF NOT EXISTS public.fixture_heavy (
 
 # Same shapes and the same deterministic series as the integration fixtures, so a
 # blank-volume start and a test run see identical numbers.
-POSTGRES_FIXTURE_DATA = """
+POSTGRES_FIXTURE_DATA = {
+    "fixture_metrics": """
 INSERT INTO public.fixture_metrics (dt, country, platform, note, revenue_usd, impressions)
 SELECT
   DATE '2026-09-01' + (gs % 10),
@@ -332,11 +333,13 @@ SELECT
   ((gs % 997)::numeric / 10)::numeric(20,6),
   (gs * 10)::bigint
 FROM generate_series(1, 2500) AS gs;
-
+""",
+    "fixture_heavy": """
 INSERT INTO public.fixture_heavy (id, bucket, revenue_usd)
 SELECT gs, gs % 100, ((gs % 10000)::numeric / 7)::numeric(20,6)
 FROM generate_series(1, 100000) AS gs;
-"""
+""",
+}
 
 
 def seed_postgres(host: str, port: int, user: str, password: str, database: str) -> dict[str, int]:
@@ -348,12 +351,12 @@ def seed_postgres(host: str, port: int, user: str, password: str, database: str)
         host=host, port=port, user=user, password=password, dbname=database, connect_timeout=5
     ) as conn:
         conn.execute(POSTGRES_FIXTURE_DDL)
-        for table in ("fixture_metrics", "fixture_heavy"):
+        for table, insert in POSTGRES_FIXTURE_DATA.items():
             existing = conn.execute(f"SELECT COUNT(*) FROM public.{table}").fetchone()[0]
             if existing:
                 counts[table] = int(existing)
                 continue
-            conn.execute(POSTGRES_FIXTURE_DATA)
+            conn.execute(insert)
             counts[table] = int(
                 conn.execute(f"SELECT COUNT(*) FROM public.{table}").fetchone()[0]
             )

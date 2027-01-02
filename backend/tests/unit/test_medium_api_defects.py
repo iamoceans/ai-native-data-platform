@@ -122,7 +122,7 @@ def test_ecpm_null_breakdown_does_not_crash_observer(monkeypatch):
             descriptors.append(dict(query_id=str(id), metric_alias="ecpm", period=period, period_total=is_total, dataset_id=str(uuid.uuid4()), role="primary", source_row_count_alias="__aind_source_rows"))
             jobs[id] = NS(id=id, status="SUCCEEDED")
             payloads[str(id)] = {"columns": [{"name": "country"}, {"name": "ecpm"}, {"name": "__aind_source_rows"}], "rows": [["all", total, 2]] if is_total else [["zero-impressions", None, 1], ["other", "10", 1]]}
-    results = iter(NS(storage_key=d["query_id"], expires_at=None) for d in descriptors)
+    results = iter(NS(storage_key=d["query_id"], expires_at=None, truncated=False) for d in descriptors)
     db = NS(execute=lambda *args: NS(scalar_one=lambda: next(results)))
     monkeypatch.setattr(runner, "get_result_store", lambda: NS(read_json=lambda key: payloads[key]))
     monkeypatch.setattr(runner.analyses_repo, "list_steps", lambda *args: [])

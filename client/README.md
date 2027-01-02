@@ -139,7 +139,8 @@ window** (see `truncated` below); a deliberate `--limit` is not a failure.
 ```python
 from oceanus_client import OceanusClient
 
-client = OceanusClient("http://127.0.0.1:8000").login("admin", "...")
+client = OceanusClient("http://127.0.0.1:8000")
+profile = client.login("admin", "...")
 
 # catalog
 tables = client.tables(q="revenue", limit=50)
@@ -204,8 +205,9 @@ added by the server stay reachable without waiting for a client release
 - **Time windows are filtered client-side.** `GET /queries` and `GET /analyses`
   filter by status only, so `--since` / `--until` page through the newest tasks
   and stop early once results are older than the window. `--scan` (default 1000)
-  bounds how many rows are inspected **per kind**, while `--limit` is the
-  caller's own cap on matched tasks. `ModifyReport.scanned` / `truncated` /
+  bounds rows inspected **per kind**, including partial pages. Both kinds
+  are merged by creation time, newest first, before applying `--limit`.
+  `ModifyReport.scanned` / `truncated` /
   `limit_reached` keep them apart: a scan budget that ends early prints
   `PARTIAL` and exits 1, a deliberate `--limit` prints `LIMITED` and exits 0.
 - **Results expire.** The platform keeps result files for its configured TTL
@@ -235,11 +237,11 @@ needs no services:
 uv run --project backend --frozen pytest client/tests -q
 ```
 
-`python -m unittest discover -s client/tests -t client` still runs the
-class-based subset (51 cases), but the formatting/time/credentials units are
-pytest-style and only the pytest command covers all 65.
+The formatting, time and credential tests use pytest functions. Use the
+command above to include those as well as the class-based tests.
 
-Covered (66 tests: 65 passed, one POSIX-only skip for the 0600 assertion): login/identity,
+The Windows run covered 67 cases with 66 passed and one POSIX-only skip for
+the 0600 assertion. Coverage includes login/identity,
 CSRF refusal (client- and server-side), catalog paging and cursor-loop detection,
 table resolution (exact, schema-qualified, ambiguous) and UUID guards, lineage
 direction/depth, submit/poll/page, query failure, idempotent submission replay,
@@ -251,7 +253,7 @@ no fabricated new id on cancel), retime (context filtering, guard, completeness,
 session conflict), CLI table/CSV/JSON output, parameters and exit codes, plus the
 formatting, timestamp and credential-store units.
 
-Live-stack verification (a real API plus workers) was **not executed for this
-delivery**: the host's Docker daemon was not running, so no core stack was
-available. The wire contract is exercised against the stub; treat a first run
-against a real stack as the remaining acceptance step.
+The [live PostgreSQL check](../docs/acceptance.md#2027-01-02-review-fixes)
+covered SDK login, SQL execution and result retrieval, a mixed query/analysis
+scan, newest-first limiting, a dry-run rerun preview and logout. The CLI and
+write-side batch operations still have stub coverage only.

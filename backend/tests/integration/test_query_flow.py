@@ -43,6 +43,57 @@ def submit(admin_client, datasource_id, sql, **kwargs):
     return response
 
 
+@pytest.mark.parametrize("empty", ["fixture_metrics", "fixture_heavy"])
+def test_reseed_repairs_only_the_empty_table(source, source_url, empty):
+    from scripts.seed_sources import seed_postgres
+    from tests.helpers import parse_url
+
+    with psycopg.connect(source_dsn(source_url)) as conn:
+        conn.execute(f"TRUNCATE public.{empty}")
+    config = parse_url(source_url)
+    counts = seed_postgres(**{key: config[key] for key in ("host", "port", "user", "password", "database")})
+    assert counts == {"fixture_metrics": 2500, "fixture_heavy": 100000}
+    with psycopg.connect(source_dsn(source_url)) as conn:
+        for name, count in counts.items():
+            assert conn.execute(f"SELECT COUNT(*) FROM public.{name}").fetchone()[0] == count
+
+
+@pytest.mark.parametrize("commit_first", [False, True])
+def test_result_commit_failure_checks_ownership_before_cleanup(admin_client, source, monkeypatch, commit_first):
+    from app.repositories import queue
+    from app.runtime import get_result_store
+
+    query_id = submit(admin_client, source.datasource_id, "SELECT COUNT(*) AS n FROM fixture_metrics").json()["query_id"]
+    published = []
+    original = queue.publish_success
+
+    def inject_failure(session, claim, **kwargs):
+        ok = original(session, claim, **kwargs)
+        published.append(kwargs["storage_key"])
+        commit = session.commit
+
+        def uncertain_commit():
+            if commit_first:
+                commit()
+            raise OSError("simulated connection loss during commit")
+
+        session.commit = uncertain_commit
+        return ok
+
+    monkeypatch.setattr(queue, "publish_success", inject_failure)
+    assert drain_worker() == 1
+    assert len(published) == 1
+    assert get_result_store().path_for(published[0]).exists() is commit_first
+    result = wait_for_query(admin_client, query_id)
+    if commit_first:
+        assert result["status"] == "SUCCEEDED"
+        rows = admin_client.get(f"/api/v1/queries/{query_id}/results").json()["result"]["rows"]
+        assert int(rows[0][0]) == 2500
+    else:
+        assert result["status"] == "FAILED"
+        assert result["error"]["code"] == "STORAGE_UNAVAILABLE"
+
+
 def test_full_query_loop_recomputes_numbers(admin_client, source, source_url):
     sql = (
         "SELECT country, SUM(revenue_usd) AS revenue, SUM(impressions) AS impressions "

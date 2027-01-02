@@ -35,7 +35,7 @@ def definitions():
     return {d.metric_key: d for d in load_metric_definitions(Path(__file__).resolve().parents[3] / "metadata")}
 
 
-def observe(monkeypatch, sources, definition, dimensions=None, filters=None):
+def observe(monkeypatch, sources, definition, dimensions=None, filters=None, truncated=False):
     descriptors, payloads, jobs = [], {}, {}
     dataset_ids = {name: str(uuid.uuid4()) for name in definition.all_datasets}
     for period, start, end in (
@@ -55,7 +55,7 @@ def observe(monkeypatch, sources, definition, dimensions=None, filters=None):
                 "composition": compiled.composition, "dataset_id": dataset_ids[query.dataset], "role": "primary",
             })
             jobs[query_id] = NS(id=query_id, status="SUCCEEDED")
-    results = iter(NS(storage_key=d["query_id"], expires_at=None) for d in descriptors)
+    results = iter(NS(storage_key=d["query_id"], expires_at=None, truncated=truncated) for d in descriptors)
     session = NS(execute=lambda *args: NS(scalar_one=lambda: next(results)))
     monkeypatch.setattr(runner, "get_result_store", lambda: NS(read_json=lambda key: payloads[key]))
     monkeypatch.setattr(runner.analyses_repo, "list_steps", lambda *args: [])
@@ -63,6 +63,13 @@ def observe(monkeypatch, sources, definition, dimensions=None, filters=None):
     task = NS(id=uuid.uuid4(), state={"dimensions": dimensions or [], "metric_definition": {"aggregation_kind": definition.aggregation_kind}})
     runner._observe(session, task=task, descriptors=descriptors, jobs=jobs)
     return task.state["observations"]
+
+
+def test_truncated_input_cannot_be_observed(monkeypatch, sources, definitions):
+    sources.execute("INSERT INTO demo.ads_revenue_daily VALUES ('2026-09-10','US',100,1000,NULL)")
+    sources.execute("INSERT INTO demo.ads_revenue_daily VALUES ('2026-09-11','US',50,500,NULL)")
+    with pytest.raises(runner.AnalysisExecutionError, match="truncated"):
+        observe(monkeypatch, sources, definitions["ads_revenue"], ["country"], truncated=True)
 
 
 def report(observation, completeness="complete"):

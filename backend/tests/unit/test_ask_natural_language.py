@@ -66,7 +66,7 @@ def test_metric_catalog_offers_only_valid_definitions_in_key_order():
 
 
 def test_metric_table_is_the_validation_view_of_the_same_catalog():
-    table = orchestrator._metric_table(_session(DEFINITIONS))
+    table = orchestrator._metric_table(orchestrator._metric_catalog(_session(DEFINITIONS)))
     assert table == {
         "ads_revenue": {"country", "platform", "ad_network"},
         "dau": {"country", "platform"},

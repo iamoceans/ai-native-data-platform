@@ -73,6 +73,8 @@ def prepare_execution(session, *, settings: Settings, claim) -> PreparedExecutio
     job = queries_repo.get_query(session, claim.query_id)
     if job is None:
         raise ApiError(ErrorCode.NOT_FOUND, "query job disappeared")
+    if job.status != QueryStatus.RUNNING or job.cancel_requested_at is not None:
+        raise ApiError(ErrorCode.QUERY_CANCELLED, "query is no longer runnable")
     datasource = datasources_repo.get_datasource(session, job.datasource_id)
     if datasource is None or not datasource.enabled:
         raise ApiError(ErrorCode.DATASOURCE_UNAVAILABLE, "datasource is missing or disabled")
@@ -221,6 +223,8 @@ def execute_claim(
     started = time.monotonic()
     try:
         with _tx(session_factory) as session:
+            if not queue_repo.owns_query_claim(session, claim):
+                return
             prepared = prepare_execution(session, settings=settings, claim=claim)
     except ApiError as exc:
         _publish_terminal(
@@ -486,8 +490,27 @@ def execute_claim(
                     },
                 )
     except Exception:
+        # A lost COMMIT acknowledgment can leave a durable result. Wait for
+        # the publishing transaction's job lock before checking in a new snapshot.
+        try:
+            with _tx(session_factory) as session:
+                queries_repo.get_query_for_update(session, claim.query_id)
+                result = queries_repo.get_result(session, claim.query_id)
+                committed = result is not None and result.storage_key == stored.storage_key
+        except Exception:
+            store.defer_cleanup(claim.query_id, stored.result_id)
+            raise
+        if committed:
+            logger.warning("result publication confirmed after transaction error",
+                           extra={"query_id": str(claim.query_id)})
+            return
         store.delete(stored.storage_key)
-        raise
+        _publish_terminal(
+            session_factory, claim, status=QueryStatus.FAILED,
+            code=ErrorCode.STORAGE_UNAVAILABLE, message="result publication rolled back",
+            details=None, duration_ms=(time.monotonic() - started) * 1000,
+        )
+        return
     if not published:
         store.delete(stored.storage_key)
         with _tx(session_factory) as session:

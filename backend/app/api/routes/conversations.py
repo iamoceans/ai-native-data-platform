@@ -21,7 +21,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.agent.evidence_access import redact_report_message
-from app.api.deps import current_auth, get_db, get_settings_dep, get_trace_id, require_csrf
+from app.api.deps import current_auth, db_session, get_settings_dep, get_trace_id, require_csrf
 from app.api.dto import (
     AgentMessageListResponse,
     AgentMessageResponse,
@@ -113,7 +113,7 @@ def _turn_response(session: Session, turn) -> TurnResponse:
 @router.get("/sessions", response_model=AgentSessionListResponse)
 def list_sessions(
     auth: AuthContext = Depends(current_auth),
-    db: Session = Depends(get_db),
+    db: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
     include_archived: bool = Query(default=False),
     cursor: str | None = Query(default=None),
@@ -155,7 +155,7 @@ def list_sessions(
 def create_session(
     payload: AgentSessionCreate,
     auth: AuthContext = Depends(require_csrf),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> AgentSessionResponse:
     if "analysis.create" not in auth.capabilities:
         raise ApiError(ErrorCode.FORBIDDEN, "analysis capability required")
@@ -178,7 +178,7 @@ def create_session(
 def get_session(
     session_id: uuid.UUID,
     auth: AuthContext = Depends(current_auth),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> AgentSessionResponse:
     row = _own_session(session, auth, session_id)
     return _session_response(session, row)
@@ -190,7 +190,7 @@ def patch_session(
     payload: SessionPatch,
     request: Request,
     auth: AuthContext = Depends(require_csrf),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> AgentSessionResponse:
     """Rename, archive or re-bind skills. Scope changes only happen through turns."""
     if "analysis.create" not in auth.capabilities:
@@ -239,7 +239,7 @@ def _redact_if_revoked(session: Session, auth: AuthContext, content: dict[str, A
 def list_messages(
     session_id: uuid.UUID,
     auth: AuthContext = Depends(current_auth),
-    db: Session = Depends(get_db),
+    db: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
     cursor: str | None = Query(default=None),
     limit: int = Query(default=20, ge=1, le=100),
@@ -289,7 +289,7 @@ def create_turn(
     payload: TurnCreate,
     request: Request,
     auth: AuthContext = Depends(require_csrf),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> TurnResponse:
@@ -366,7 +366,7 @@ def create_turn(
         request_hash=request_hash,
         idempotency_key=idempotency_key.strip(),
         base_context_version=int(row.context_version),
-        context_before=dict(row.resolved_context or {}),
+        context_before=dict((row.pending_clarification or {}).get("scope", row.resolved_context or {})),
         deadline_at=utcnow() + timedelta(seconds=settings.conversation_turn_deadline_seconds),
     )
     # Link both ways inside the same transaction (the turn needed the message id
@@ -391,7 +391,7 @@ def create_turn(
 @router.post("/sessions/{session_id}/turns/{turn_id}/retry", response_model=TurnResponse, status_code=202)
 def retry_turn(
     session_id: uuid.UUID, turn_id: uuid.UUID, request: Request,
-    auth: AuthContext = Depends(require_csrf), session: Session = Depends(get_db),
+    auth: AuthContext = Depends(require_csrf), session: Session = db_session,
     settings: Settings = Depends(get_settings_dep),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> TurnResponse:
@@ -423,7 +423,9 @@ def retry_turn(
     selected = [item["version_id"] for item in snapshot.get("loaded", [])]
     selection = ({"mode": "manual", "version_ids": selected} if selected else {"mode": "off", "version_ids": []}) if snapshot else content.get("skill_selection")
     payload = TurnCreate.model_validate({
-        "text": content.get("text"), "scope_patch": patch,
+        # Before resolution only the original UI patch can override the model.
+        "text": content.get("text"),
+        "scope_patch": patch if original.context_after else content.get("scope_patch"),
         "skill_selection": selection, "parent_analysis_id": content.get("parent_analysis_id"),
     })
     key = sha256_hex(f"retry:{turn_id}:{idempotency_key.strip()}")
@@ -432,7 +434,11 @@ def retry_turn(
     retried.context_before = frozen
     new_message = session.get(AgentMessage, retried.user_message_id)
     if not new_message.content.get("retry_of_turn_id"):
-        new_message.content = {**new_message.content, "retry_of_turn_id": str(turn_id)}
+        new_message.content = {
+            **new_message.content,
+            "retry_of_turn_id": str(turn_id),
+            "received_at": content.get("received_at") or message.created_at.isoformat(),
+        }
         audit_repo.add_audit(session, actor_id=auth.user.id, action="turn.retry",
             resource_type="conversation_turn", resource_id=str(retried.id), trace_id=get_trace_id(request),
             outcome="success", details={"retry_of_turn_id": str(turn_id), "session_id": str(session_id)})
@@ -444,7 +450,7 @@ def get_turn(
     session_id: uuid.UUID,
     turn_id: uuid.UUID,
     auth: AuthContext = Depends(current_auth),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> TurnResponse:
     _own_session(session, auth, session_id)
     turn = conversation_repo.get_turn(session, turn_id)
@@ -459,7 +465,7 @@ def cancel_turn(
     turn_id: uuid.UUID,
     request: Request,
     auth: AuthContext = Depends(require_csrf),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> TurnResponse:
     """Cancel the turn and its unfinished analysis; idempotent."""
     _own_session(session, auth, session_id)
@@ -493,7 +499,7 @@ def session_events(
     session_id: uuid.UUID,
     request: Request,
     auth: AuthContext = Depends(current_auth),
-    session: Session = Depends(get_db),
+    session: Session = db_session,
 ) -> StreamingResponse:
     """SSE stream for one conversation (design 10.3).
 

@@ -12,6 +12,28 @@ from app.repositories import queue
 from app.models.orm import QueryJob, TaskQueue, ExecutionLease
 
 
+def test_worker_never_dispatches_a_rolled_back_claim(monkeypatch):
+    from contextlib import contextmanager
+    from app.workers import common
+
+    @contextmanager
+    def failed_commit():
+        yield Mock()
+        raise OSError("claim commit failed")
+
+    monkeypatch.setattr(common, "session_scope", failed_commit)
+    monkeypatch.setattr(common, "configure_logging", Mock())
+    monkeypatch.setattr(common, "get_session_factory", Mock())
+    monkeypatch.setattr(common, "get_result_store", Mock())
+    monkeypatch.setattr(common.scheduler, "claim_next", Mock(return_value=NS(query_id=uuid.uuid4())))
+    dispatch = Mock()
+    monkeypatch.setattr(executor, "execute_claim", dispatch)
+    stop = Mock()
+    stop.is_set.return_value = False
+    common.run_query_worker(Settings(_env_file=None), stop, once=True)
+    dispatch.assert_not_called()
+
+
 @pytest.mark.parametrize("failure", [OSError("disk full"), ValueError("Arrow conversion failed")])
 @pytest.mark.parametrize("cancel_at_lock", [False, True])
 def test_storage_failure_publishes_fenced_terminal_failure(monkeypatch, failure, cancel_at_lock):
@@ -20,6 +42,7 @@ def test_storage_failure_publishes_fenced_terminal_failure(monkeypatch, failure,
     prepared = NS(job=NS(id=claim.query_id, bound_parameters={}, policy_revision=1, purpose="query"),
                   datasource=NS(secret_ref="test"), validated=NS(validated_sql="SELECT 1", dataset_ids=[]),
                   limits=NS(max_rows=10, max_bytes=1024, timeout_seconds=5), user_id=claim.user_id)
+    monkeypatch.setattr(queue, "owns_query_claim", lambda *a: True)
     monkeypatch.setattr(executor, "prepare_execution", lambda *a, **kw: prepared)
     monkeypatch.setattr(executor.SecretResolver, "resolve", lambda *a: {})
     handle = NS(native={}, dialect="postgres", connection_generation=1, columns=[])
